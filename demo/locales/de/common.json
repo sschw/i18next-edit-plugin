@@ -1,0 +1,15 @@
+{
+    "title": "Edit-Plugin Demo",
+    "greeting": "Hallo {{name}}",
+    "nav": {
+        "home": "Start",
+        "about": "Über uns"
+    },
+    "intro": "Willkommen auf $t(nav.home)",
+    "rich": "Lies die <1>Hinweise</1>",
+    "search": {
+        "placeholder": "Suchen…"
+    },
+    "404": "Nicht gefunden",
+    "footer": "Fußzeile"
+}

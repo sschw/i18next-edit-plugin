@@ -1,0 +1,16 @@
+{
+  "title": "Edit plugin demo",
+  "greeting": "Hello {{name}}",
+  "nav": {
+    "home": "Home",
+    "about": "About us"
+  },
+  "intro": "Welcome to $t(nav.home)",
+  "rich": "Read the <1>notes</1>",
+  "search": {
+    "placeholder": "Search…"
+  },
+  "onlyEnglish": "Only in English",
+  "404": "Not found",
+  "footer": "Footer"
+}

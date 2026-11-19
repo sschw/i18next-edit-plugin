@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "jsx": "react-jsx",
+    "types": ["vitest/globals", "node"],
+    "noEmit": true,
+    "paths": {
+      "@sschw/i18next-edit-plugin": ["./src/index.ts"]
+    }
+  },
+  "include": ["src", "tests", "demo", "e2e", "scripts", "*.ts"]
+}

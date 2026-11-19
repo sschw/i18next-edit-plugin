@@ -1,0 +1,194 @@
+import i18next, { type i18n } from 'i18next';
+import { createRegistry } from '../src/core/registry';
+import { createEditStore, type EditRecord, type EditStore } from '../src/editor/edits';
+import type { Binding } from '../src/editor/scanner';
+import { openEditDialog } from '../src/editor/ui/dialog';
+import { createShadowRoot } from '../src/editor/ui/root';
+import type { Registry } from '../src/types';
+import { fakeStorage } from './helpers/storage';
+
+let i: i18n;
+let registry: Registry;
+let store: EditStore;
+let root: ShadowRoot;
+let host: HTMLElement;
+let onSaved: ReturnType<typeof vi.fn<(edit: EditRecord) => void>>;
+
+beforeEach(async () => {
+  i = i18next.createInstance();
+  await i.init({
+    lng: 'de',
+    fallbackLng: 'en',
+    ns: ['cart'],
+    defaultNS: 'cart',
+    resources: {
+      de: { cart: { items_one: 'ein Ding', items_other: '{{count}} Dinge', search: 'Suche' } },
+      en: { cart: { only: 'Only {{name}}' } },
+    },
+  });
+  registry = createRegistry();
+  store = createEditStore(i, 'k', fakeStorage());
+  ({ root, host } = createShadowRoot(document));
+  onSaved = vi.fn<(edit: EditRecord) => void>();
+});
+afterEach(() => host.remove());
+
+const entry = (key: string, extra: Partial<Parameters<Registry['register']>[0]> = {}) =>
+  registry.register({
+    key,
+    ns: 'cart',
+    lng: 'de',
+    usedLng: 'de',
+    params: {},
+    missing: false,
+    ...extra,
+  });
+const el = document.createElement('div');
+const text = (id: number): Binding => ({ id, element: el, kind: 'text' });
+const attr = (id: number, attribute: string): Binding => ({
+  id,
+  element: el,
+  kind: 'attribute',
+  attribute,
+});
+
+function open(bindings: Binding[]) {
+  return openEditDialog({ root, i18n: i, registry, store, bindings, onSaved });
+}
+const q = (part: string) => root.querySelector<HTMLElement>(`[data-part="${part}"]`);
+const qa = (part: string) => [...root.querySelectorAll<HTMLElement>(`[data-part="${part}"]`)];
+const value = () => q('value') as HTMLTextAreaElement;
+const type = (v: string) => {
+  value().value = v;
+  value().dispatchEvent(new Event('input'));
+};
+
+test('shows key, namespace, language and raw template (not rendered text)', () => {
+  open([text(entry('items_other', { params: { count: 3 } }))]);
+  expect(q('key')!.textContent).toBe('items_other');
+  expect(q('ns')!.textContent).toBe('cart');
+  expect(q('lng')!.textContent).toBe('de');
+  expect(value().value).toBe('{{count}} Dinge');
+  expect(q('original')!.textContent).toBe('{{count}} Dinge');
+  expect(q('notice')).toBeNull();
+  expect(q('pick')).toBeNull();
+});
+
+test('fallback notice with exact copy; textarea prefilled with fallback text', () => {
+  open([text(entry('only', { usedLng: 'en' }))]);
+  expect(q('notice')!.textContent).toBe(
+    'Shown from fallback language en. Saving adds this key to de.',
+  );
+  expect(value().value).toBe('Only {{name}}');
+});
+
+test('missing notice', () => {
+  open([text(entry('nope', { usedLng: 'en', missing: true }))]);
+  expect(q('notice')!.textContent).toBe('Missing in all languages. Saving adds this key to de.');
+  expect(value().value).toBe('');
+});
+
+test('picker shown for >1 binding with labels Text / placeholder; selecting switches entry', () => {
+  open([text(entry('items_one')), attr(entry('search'), 'placeholder')]);
+  expect(qa('pick').map((b) => b.textContent)).toEqual(['Text', 'placeholder']);
+  expect(q('key')!.textContent).toBe('items_one');
+  qa('pick')[1]!.click();
+  expect(q('key')!.textContent).toBe('search');
+  expect(value().value).toBe('Suche');
+  expect(qa('pick')[1]!.getAttribute('aria-pressed')).toBe('true');
+});
+
+test('several text bindings are labelled with their key', () => {
+  open([text(entry('items_one')), text(entry('search'))]);
+  expect(qa('pick').map((b) => b.textContent)).toEqual(['Text: items_one', 'Text: search']);
+});
+
+test('placeholder warning is non-blocking', () => {
+  open([text(entry('items_other', { params: { count: 3 } }))]);
+  expect(q('warning')!.hidden).toBe(true);
+  type('Dinge');
+  expect(q('warning')!.hidden).toBe(false);
+  expect(q('warning')!.textContent).toContain('{{count}}');
+  expect((q('save') as HTMLButtonElement).disabled).toBe(false);
+});
+
+test('Save stores the edit, calls onSaved and closes', () => {
+  open([text(entry('items_other'))]);
+  type('{{count}} Sachen');
+  q('save')!.click();
+  expect(store.get('de', 'cart', 'items_other')).toMatchObject({
+    value: '{{count}} Sachen',
+    original: '{{count}} Dinge',
+  });
+  expect(onSaved).toHaveBeenCalledWith(
+    expect.objectContaining({ key: 'items_other', value: '{{count}} Sachen' }),
+  );
+  expect(q('dialog')).toBeNull();
+});
+
+test('Save passes fallbackLng when shown from fallback', () => {
+  open([text(entry('only', { usedLng: 'en' }))]);
+  type('Nur {{name}}');
+  q('save')!.click();
+  expect(store.get('de', 'cart', 'only')).toMatchObject({
+    value: 'Nur {{name}}',
+    fallbackLng: 'en',
+    original: undefined,
+  });
+});
+
+test('Ctrl/Cmd+Enter saves; Esc cancels without saving', () => {
+  open([text(entry('search'))]);
+  type('Finden');
+  value().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  expect(q('dialog')).toBeNull();
+  expect(store.list()).toEqual([]);
+  open([text(entry('search'))]);
+  type('Finden');
+  value().dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }),
+  );
+  expect(store.get('de', 'cart', 'search')?.value).toBe('Finden');
+  open([text(entry('search'))]);
+  type('Finden2');
+  value().dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }),
+  );
+  expect(store.get('de', 'cart', 'search')?.value).toBe('Finden2');
+});
+
+test('Cancel closes without saving', () => {
+  open([text(entry('search'))]);
+  type('x');
+  q('cancel')!.click();
+  expect(q('dialog')).toBeNull();
+  expect(store.list()).toEqual([]);
+});
+
+test('Revert calls store.revert and reports the restored value', () => {
+  store.save({ lng: 'de', ns: 'cart', key: 'search', value: 'Finden' });
+  open([text(entry('search'))]);
+  expect(value().value).toBe('Finden');
+  expect(q('original')!.textContent).toBe('Suche');
+  q('revert')!.click();
+  expect(store.get('de', 'cart', 'search')).toBeUndefined();
+  expect(i.getResource('de', 'cart', 'search')).toBe('Suche');
+  expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ key: 'search', value: 'Suche' }));
+});
+
+test('Revert disabled when there is no edit', () => {
+  open([text(entry('search'))]);
+  expect((q('revert') as HTMLButtonElement).disabled).toBe(true);
+});
+
+test('keys rendered via textContent (no HTML injection)', () => {
+  open([text(entry('<img src=x onerror=alert(1)>'))]);
+  expect(q('key')!.textContent).toBe('<img src=x onerror=alert(1)>');
+  expect(root.querySelector('img')).toBeNull();
+});
+
+test('expired registry entry shows a message instead of fields', () => {
+  open([text(424242)]);
+  expect(q('dialog')!.textContent).toContain('Reload the page');
+  expect(q('value')).toBeNull();
+});

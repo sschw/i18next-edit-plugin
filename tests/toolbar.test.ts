@@ -1,0 +1,390 @@
+import i18next, { type i18n, type InitOptions } from 'i18next';
+import { createEditStore, type EditStore } from '../src/editor/edits';
+import { createShadowRoot } from '../src/editor/ui/root';
+import { createToolbar, languageList, type Toolbar } from '../src/editor/ui/toolbar';
+import { opts } from './helpers/options';
+import { fakeStorage, throwingStorage } from './helpers/storage';
+
+vi.mock('../src/editor/download', () => ({
+  downloadText: vi.fn(),
+  downloadZip: vi.fn(),
+}));
+import { downloadText, downloadZip } from '../src/editor/download';
+
+const files: Record<string, string> = {
+  'de/common': '{\n  "a": "1",\n  "b": "2",\n  "c": "3"\n}\n',
+  'en/cart': '{\n  "t": "T"\n}\n',
+};
+const loadSource = async (lng: string, ns: string) => files[`${lng}/${ns}`] ?? null;
+
+let i: i18n;
+let store: EditStore;
+let session: Storage;
+let positionStorage: Storage;
+let root: ShadowRoot;
+let host: HTMLElement;
+let tb: Toolbar;
+
+async function inst(init: InitOptions = {}) {
+  const x = i18next.createInstance();
+  await x.init({
+    lng: 'de',
+    fallbackLng: 'en',
+    supportedLngs: ['de', 'en', 'cimode'],
+    ns: ['common', 'cart'],
+    defaultNS: 'common',
+    resources: { de: { common: { a: '1', b: '2', c: '3' } }, en: { cart: { t: 'T' } } },
+    ...init,
+  });
+  return x;
+}
+
+function setup(o: { session?: Storage; storage?: Storage } = {}) {
+  session = o.session ?? fakeStorage();
+  store = createEditStore(i, 'k', o.storage ?? fakeStorage());
+  ({ root, host } = createShadowRoot(document));
+  positionStorage = fakeStorage();
+  tb = createToolbar({
+    root,
+    i18n: i,
+    store,
+    options: opts({ loadSource }),
+    session,
+    storage: positionStorage,
+  });
+}
+
+const part = (name: string) => root.querySelector<HTMLElement>(`[data-part="${name}"]`);
+const parts = (name: string) => [...root.querySelectorAll<HTMLElement>(`[data-part="${name}"]`)];
+const click = (name: string) => part(name)!.click();
+
+beforeEach(async () => {
+  i = await inst();
+  vi.mocked(downloadText).mockClear();
+  vi.mocked(downloadZip).mockClear();
+});
+afterEach(() => {
+  tb?.destroy();
+  host?.remove();
+});
+
+test('root host is marked and appended to body with all:initial reset', () => {
+  setup();
+  expect(host.hasAttribute('data-i18next-edit-root')).toBe(true);
+  expect(host.parentElement).toBe(document.body);
+  expect(root.querySelector('style')!.textContent).toContain('all: initial');
+});
+
+test('collapsed by default shows only "Edit translations"', () => {
+  setup();
+  expect(tb.editMode).toBe(false);
+  expect(part('toggle')!.textContent).toContain('Edit translations');
+  expect(part('lang')).toBeNull();
+  expect(part('export')).toBeNull();
+  expect(part('exit')).toBeNull();
+});
+
+test('click toggle → edit mode with lang, Export, Exit; persists to sessionStorage', () => {
+  setup();
+  const seen: boolean[] = [];
+  tb.onEditModeChange((on) => seen.push(on));
+  click('toggle');
+  expect(tb.editMode).toBe(true);
+  expect(part('toggle')).toBeNull();
+  expect(part('lang')).not.toBeNull();
+  expect(part('export')!.textContent).toContain('Export');
+  expect(part('exit')!.textContent).toBe('Exit');
+  expect(session.getItem('i18next-edit:mode')).toBe('edit');
+  expect(seen).toEqual([true]);
+});
+
+test('restores edit mode from sessionStorage', () => {
+  setup({ session: fakeStorage({ 'i18next-edit:mode': 'edit' }) });
+  expect(tb.editMode).toBe(true);
+});
+
+test('session storage throwing still works', () => {
+  setup({ session: throwingStorage() });
+  click('toggle');
+  expect(tb.editMode).toBe(true);
+});
+
+test('Exit returns to collapsed and clears session flag; edits kept', () => {
+  setup();
+  store.save({ lng: 'de', ns: 'common', key: 'a', value: 'eins' });
+  click('toggle');
+  click('exit');
+  expect(tb.editMode).toBe(false);
+  expect(session.getItem('i18next-edit:mode')).toBeNull();
+  expect(store.list()).toHaveLength(1);
+});
+
+test('Alt+E toggles (event.code KeyE)', () => {
+  setup();
+  document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyE', altKey: true, key: '€' }));
+  expect(tb.editMode).toBe(true);
+  document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyE', altKey: true }));
+  expect(tb.editMode).toBe(false);
+  document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyE' }));
+  expect(tb.editMode).toBe(false);
+});
+
+test('languageList: option > supportedLngs minus cimode > store keys', async () => {
+  expect(languageList(await inst({ supportedLngs: ['de', 'en', 'cimode'] }))).toEqual(['de', 'en']);
+  expect(
+    languageList(
+      await inst({ supportedLngs: false, resources: { fr: { common: {} }, it: { common: {} } } }),
+    ),
+  ).toEqual(['fr', 'it']);
+  expect(languageList(await inst(), ['en'])).toEqual(['en']);
+});
+
+test('language select calls changeLanguage and follows languageChanged', async () => {
+  setup();
+  click('toggle');
+  const select = part('lang') as HTMLSelectElement;
+  expect([...select.options].map((o) => o.value)).toEqual(['de', 'en']);
+  expect(select.value).toBe('de');
+  select.value = 'en';
+  select.dispatchEvent(new Event('change'));
+  await vi.waitFor(() => expect(i.language).toBe('en'));
+  await i.changeLanguage('de');
+  expect((part('lang') as HTMLSelectElement).value).toBe('de');
+});
+
+test('badge shows change count in both states; hidden at 0', () => {
+  setup();
+  expect(part('badge')).toBeNull();
+  store.save({ lng: 'de', ns: 'common', key: 'a', value: 'eins' });
+  store.save({ lng: 'de', ns: 'common', key: 'b', value: 'zwei' });
+  expect(part('badge')!.textContent).toBe('2');
+  click('toggle');
+  expect(part('export')!.querySelector('[data-part="badge"]')!.textContent).toBe('2');
+});
+
+test('export menu lists changed files with Download', async () => {
+  setup();
+  store.save({ lng: 'de', ns: 'common', key: 'a', value: 'eins' });
+  store.save({ lng: 'de', ns: 'common', key: 'b', value: 'zwei' });
+  store.save({ lng: 'de', ns: 'common', key: 'c', value: 'drei' });
+  click('toggle');
+  click('export');
+  expect(part('menu')!.hidden).toBe(false);
+  const rows = parts('file-row');
+  expect(rows).toHaveLength(1);
+  expect(rows[0]!.textContent).toContain('de/common.json — 3 changes');
+  rows[0]!.querySelector<HTMLElement>('[data-part="download"]')!.click();
+  await vi.waitFor(() => expect(downloadText).toHaveBeenCalled());
+  expect(vi.mocked(downloadText).mock.calls[0]![0]).toBe('de-common.json');
+  expect(JSON.parse(vi.mocked(downloadText).mock.calls[0]![1])).toEqual({
+    a: 'eins',
+    b: 'zwei',
+    c: 'drei',
+  });
+  expect(part('download-all')).toBeNull();
+});
+
+test('singular change label', () => {
+  setup();
+  store.save({ lng: 'de', ns: 'common', key: 'a', value: 'eins' });
+  click('toggle');
+  click('export');
+  expect(parts('file-row')[0]!.textContent).toContain('de/common.json — 1 change');
+});
+
+test('"Download all (.zip)" only when >1 file', async () => {
+  setup();
+  store.save({ lng: 'de', ns: 'common', key: 'a', value: 'eins' });
+  store.save({ lng: 'en', ns: 'cart', key: 't', value: 'TT' });
+  click('toggle');
+  click('export');
+  expect(part('download-all')!.textContent).toBe('Download all (.zip)');
+  click('download-all');
+  await vi.waitFor(() => expect(downloadZip).toHaveBeenCalled());
+  const [name, zipped] = vi.mocked(downloadZip).mock.calls[0]!;
+  expect(name).toBe('translations.zip');
+  expect(zipped.map((f) => f.path)).toEqual(['de/common.json', 'en/cart.json']);
+});
+
+test('empty export menu shows "No changes yet"', () => {
+  setup();
+  click('toggle');
+  click('export');
+  expect(part('menu')!.textContent).toContain('No changes yet');
+  expect(part('discard')).toBeNull();
+});
+
+test('approximate notice shown after building from memory', async () => {
+  session = fakeStorage();
+  store = createEditStore(i, 'k', fakeStorage());
+  ({ root, host } = createShadowRoot(document));
+  tb = createToolbar({ root, i18n: i, store, options: opts(), session });
+  store.save({ lng: 'de', ns: 'common', key: 'a', value: 'eins' });
+  click('toggle');
+  click('export');
+  parts('download')[0]!.click();
+  await vi.waitFor(() =>
+    expect(part('approx-notice')?.textContent).toBe(
+      'Rebuilt from loaded translations – order of number-like keys may differ.',
+    ),
+  );
+});
+
+test('discard asks confirm with exact copy and clears store', () => {
+  setup();
+  store.save({ lng: 'de', ns: 'common', key: 'a', value: 'eins' });
+  store.save({ lng: 'de', ns: 'common', key: 'b', value: 'zwei' });
+  click('toggle');
+  click('export');
+  const c = vi.fn(() => true);
+  vi.stubGlobal('confirm', c);
+  click('discard');
+  expect(c).toHaveBeenCalledWith('Discard all 2 edits? This cannot be undone.');
+  expect(store.list()).toEqual([]);
+  vi.unstubAllGlobals();
+});
+
+test('discard cancelled keeps edits', () => {
+  setup();
+  store.save({ lng: 'de', ns: 'common', key: 'a', value: 'eins' });
+  click('toggle');
+  click('export');
+  const c = vi.fn(() => false);
+  vi.stubGlobal('confirm', c);
+  click('discard');
+  expect(store.list()).toHaveLength(1);
+  vi.unstubAllGlobals();
+});
+
+test('storage warning shown when store.persistent is false', () => {
+  setup({ storage: throwingStorage() });
+  store.save({ lng: 'de', ns: 'common', key: 'a', value: 'eins' });
+  click('toggle');
+  click('export');
+  expect(part('storage-warning')!.textContent).toBe(
+    "Edits can't be saved in this browser (storage unavailable). They will be lost on reload.",
+  );
+});
+
+test('stale edits flagged per file', () => {
+  const storage = fakeStorage({
+    'k:edits': JSON.stringify([
+      { lng: 'de', ns: 'common', key: 'a', value: 'eins', original: 'OLD', updatedAt: 1 },
+    ]),
+  });
+  setup({ storage });
+  click('toggle');
+  click('export');
+  expect(parts('file-row')[0]!.textContent).toContain('Source changed since this edit');
+});
+
+test('destroy removes the toolbar and key listener', () => {
+  setup();
+  tb.destroy();
+  expect(part('toggle')).toBeNull();
+  document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyE', altKey: true }));
+  expect(tb.editMode).toBe(false);
+});
+
+test('export failures are shown in the menu, not only in the console', async () => {
+  const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+  session = fakeStorage();
+  store = createEditStore(i, 'k', fakeStorage());
+  ({ root, host } = createShadowRoot(document));
+  tb = createToolbar({
+    root,
+    i18n: i,
+    store,
+    options: opts({ loadSource: async () => '{"a": "1"}', filePath: '{{lng}}/{{ns}}.json' }),
+    session,
+  });
+  store.save({ lng: 'de', ns: 'common', key: 'a.deeper.x', value: 'nope' });
+  click('toggle');
+  click('export');
+  parts('download')[0]!.click();
+  await vi.waitFor(() =>
+    expect(part('skipped')?.textContent).toBe('Not included (could not be written): a.deeper.x'),
+  );
+  err.mockRestore();
+});
+
+test('a failing export shows an error in the menu', async () => {
+  const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.mocked(downloadText).mockImplementationOnce(() => {
+    throw new Error('boom');
+  });
+  setup();
+  store.save({ lng: 'de', ns: 'common', key: 'a', value: 'eins' });
+  click('toggle');
+  click('export');
+  parts('download')[0]!.click();
+  await vi.waitFor(() => expect(part('export-error')?.textContent).toBe('Export failed: boom'));
+  err.mockRestore();
+});
+
+test('Alt+E typed inside a text field does not toggle and is not swallowed', () => {
+  setup();
+  click('toggle');
+  const appInput = document.createElement('input');
+  document.body.append(appInput);
+  const e1 = new KeyboardEvent('keydown', {
+    code: 'KeyE',
+    altKey: true,
+    key: 'Dead',
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+  });
+  appInput.dispatchEvent(e1);
+  expect(tb.editMode).toBe(true);
+  expect(e1.defaultPrevented).toBe(false);
+  const textarea = document.createElement('textarea');
+  root.append(textarea);
+  const e2 = new KeyboardEvent('keydown', {
+    code: 'KeyE',
+    altKey: true,
+    key: '€',
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+  });
+  textarea.dispatchEvent(e2);
+  expect(tb.editMode).toBe(true);
+  expect(e2.defaultPrevented).toBe(false);
+  appInput.remove();
+});
+
+test('keyboard events inside the editor UI do not reach the page', () => {
+  setup();
+  click('toggle');
+  const pageKeys = vi.fn();
+  document.addEventListener('keydown', pageKeys);
+  document.addEventListener('keyup', pageKeys);
+  const select = part('lang')!;
+  for (const type of ['keydown', 'keyup']) {
+    select.dispatchEvent(new KeyboardEvent(type, { key: 's', bubbles: true, composed: true }));
+  }
+  expect(pageKeys).not.toHaveBeenCalled();
+  document.removeEventListener('keydown', pageKeys);
+  document.removeEventListener('keyup', pageKeys);
+});
+
+test('drag handle is shown in both states and the position is stored per storageKey', () => {
+  setup();
+  expect(part('drag-handle')).not.toBeNull();
+  expect(part('drag-handle')!.getAttribute('aria-label')).toBe('Move toolbar');
+  click('toggle');
+  expect(part('drag-handle')).not.toBeNull();
+  part('drag-handle')!.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }),
+  );
+  expect(positionStorage.setItem).toHaveBeenCalledWith('i18next-edit:position', expect.any(String));
+});
+
+test('the toolbar is painted above the hover outline', () => {
+  setup();
+  const css = root.querySelector('style')!.textContent!;
+  const zIndex = (selector: string) =>
+    Number(new RegExp(`\\n${selector} \\{[^}]*z-index: (\\d+)`).exec(css)?.[1]);
+  expect(zIndex('\\.toolbar')).toBeGreaterThan(zIndex('\\.outline'));
+});

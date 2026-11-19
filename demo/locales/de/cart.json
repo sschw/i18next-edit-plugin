@@ -1,0 +1,6 @@
+{
+  "items_one": "{{count}} Artikel",
+  "items_other": "{{count}} Artikel",
+  "checkout": "Zur Kasse",
+  "checkoutHint": "Sicher bezahlen"
+}

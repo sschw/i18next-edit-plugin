@@ -1,0 +1,80 @@
+{
+  "name": "@sschw/i18next-edit-plugin",
+  "version": "0.1.0",
+  "description": "In-context translation editor for i18next: double-click any translated string to edit it and export drop-in JSON files.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sschw/i18next-edit-plugin.git"
+  },
+  "homepage": "https://github.com/sschw/i18next-edit-plugin#readme",
+  "bugs": {
+    "url": "https://github.com/sschw/i18next-edit-plugin/issues"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "keywords": [
+    "i18next",
+    "i18next-plugin",
+    "translation",
+    "in-context-editor"
+  ],
+  "scripts": {
+    "build": "vite build",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "demo": "vite --config demo/vite.config.ts",
+    "test:e2e": "playwright test",
+    "size": "node scripts/check-size.mjs",
+    "prepublishOnly": "pnpm build"
+  },
+  "peerDependencies": {
+    "i18next": ">=23"
+  },
+  "dependencies": {
+    "jsonc-parser": "^3.3.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "eslint": "^10.15.0",
+    "fflate": "^0.8.4",
+    "globals": "^17.14.0",
+    "happy-dom": "^21.0.4",
+    "i18next": "^27.1.5",
+    "i18next-resources-to-backend": "^1.2.4",
+    "prettier": "^3.10.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-i18next": "^18.0.2",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.73.0",
+    "vite": "^8.3.8",
+    "vite-plugin-dts": "^5.1.2",
+    "vitest": "^5.1.1"
+  },
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

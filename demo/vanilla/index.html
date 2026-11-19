@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Vanilla demo</title>
+    <style>
+      /* Deliberately hostile host styles: the editor UI must not be affected. */
+      button {
+        all: unset;
+        cursor: pointer;
+        text-decoration: underline;
+      }
+      div {
+        font-size: 30px;
+        color: red;
+      }
+      * {
+        box-sizing: content-box;
+        font-family: 'Comic Sans MS', cursive;
+        letter-spacing: 2px;
+      }
+      body {
+        max-width: 640px;
+        margin: 40px auto;
+        padding: 0 16px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

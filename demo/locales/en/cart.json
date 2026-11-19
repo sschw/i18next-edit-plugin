@@ -1,0 +1,6 @@
+{
+  "items_one": "{{count}} item",
+  "items_other": "{{count}} items",
+  "checkout": "Checkout",
+  "checkoutHint": "Pay securely"
+}

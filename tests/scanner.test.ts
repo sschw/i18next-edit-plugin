@@ -1,0 +1,205 @@
+import { wrap as m, START, SEP, END, encodeId } from '../src/core/markers';
+import { createScanner, type Scanner } from '../src/editor/scanner';
+
+const ATTRS = ['title', 'placeholder', 'alt', 'aria-label', 'value'];
+const $ = (sel: string) => document.querySelector(sel) as Element;
+const flush = () => new Promise((r) => setTimeout(r, 0));
+const ZW = /[\u200B-\u200D\u2060\uFEFF]/;
+
+let s: Scanner | undefined;
+afterEach(() => {
+  s?.disconnect();
+  s = undefined;
+  document.body.innerHTML = '';
+  document.head.innerHTML = '';
+});
+const scan = (ignore: (n: Node) => boolean = () => false) =>
+  (s = createScanner(document, ATTRS, ignore));
+
+test('strips text markers and binds parent', () => {
+  document.body.innerHTML = `<p id="p">${m(1, 'Hallo')}</p>`;
+  const sc = scan();
+  expect(document.body.innerHTML).toBe('<p id="p">Hallo</p>');
+  const [b] = sc.bindingsFor($('#p'));
+  expect(b).toMatchObject({ id: 1, kind: 'text' });
+  expect(b!.textNode).toBe($('#p').firstChild);
+});
+
+test('textNode is only set when the value fills the whole text node', () => {
+  document.body.innerHTML = `<p id="p">Hi ${m(1, 'there')}!</p>`;
+  const sc = scan();
+  expect($('#p').textContent).toBe('Hi there!');
+  expect(sc.bindingsFor($('#p'))[0]!.textNode).toBeUndefined();
+});
+
+test('value spanning nodes binds common ancestor without textNode', () => {
+  document.body.innerHTML = `<p id="p">${START}${encodeId(2)}${SEP}Hi <b>you</b> there${END}</p>`;
+  const sc = scan();
+  expect(ZW.test(document.body.innerHTML)).toBe(false);
+  expect($('#p').textContent).toBe('Hi you there');
+  expect(sc.bindingsFor($('#p'))).toMatchObject([{ id: 2, kind: 'text' }]);
+  expect(sc.bindingsFor($('#p'))[0]!.textNode).toBeUndefined();
+  expect(sc.bindingsFor($('b'))).toEqual([]);
+});
+
+test('handles nested markers', () => {
+  document.body.innerHTML = `<p id="p">${m(1, `x ${m(2, 'y')} z`)}</p>`;
+  const sc = scan();
+  expect($('#p').textContent).toBe('x y z');
+  expect(
+    sc
+      .bindingsFor($('#p'))
+      .map((b) => b.id)
+      .sort(),
+  ).toEqual([1, 2]);
+  expect(ZW.test(document.body.innerHTML)).toBe(false);
+});
+
+test('several translations in one element', () => {
+  document.body.innerHTML = `<p id="p">${m(1, 'a')} ${m(2, 'b')}</p>`;
+  expect(
+    scan()
+      .bindingsFor($('#p'))
+      .map((b) => b.id),
+  ).toEqual([1, 2]);
+});
+
+test('attributes stripped and bound', () => {
+  document.body.innerHTML = `<input id="i" placeholder="${m(3, 'Suche')}" title="${m(4, 'Tip')}">`;
+  const sc = scan();
+  expect($('#i').getAttribute('placeholder')).toBe('Suche');
+  expect(sc.bindingsFor($('#i'))).toEqual([
+    { id: 3, element: $('#i'), kind: 'attribute', attribute: 'placeholder' },
+    { id: 4, element: $('#i'), kind: 'attribute', attribute: 'title' },
+  ]);
+});
+
+test('attributes outside the list are left alone', () => {
+  document.body.innerHTML = `<div id="d" data-x="${m(5, 'x')}"></div>`;
+  const sc = scan();
+  expect(sc.bindingsFor($('#d'))).toEqual([]);
+});
+
+test('document.title stripped (not bound)', () => {
+  document.title = m(4, 'Titel');
+  const sc = scan();
+  expect(document.title).toBe('Titel');
+  expect(sc.allBindings()).toEqual([]);
+});
+
+test('observes later insertions and text changes', async () => {
+  const sc = scan();
+  const p = document.createElement('p');
+  p.textContent = m(7, 'Neu');
+  document.body.append(p);
+  await flush();
+  expect(p.textContent).toBe('Neu');
+  expect(sc.bindingsFor(p)[0]).toMatchObject({ id: 7 });
+  p.firstChild!.nodeValue = m(8, 'Neuer');
+  await flush();
+  expect(p.textContent).toBe('Neuer');
+  expect(sc.bindingsFor(p).map((b) => b.id)).toEqual([8]);
+});
+
+test('observes attribute changes', async () => {
+  document.body.innerHTML = '<input id="i">';
+  const sc = scan();
+  $('#i').setAttribute('placeholder', m(9, 'Suche'));
+  await flush();
+  expect($('#i').getAttribute('placeholder')).toBe('Suche');
+  expect(sc.bindingsFor($('#i'))).toMatchObject([{ id: 9, attribute: 'placeholder' }]);
+});
+
+test('spanning value inserted later is paired across nodes', async () => {
+  const sc = scan();
+  document.body.insertAdjacentHTML(
+    'beforeend',
+    `<p id="p">${START}${encodeId(3)}${SEP}Lies <b>das</b>${END}</p>`,
+  );
+  await flush();
+  expect(sc.bindingsFor($('#p'))).toMatchObject([{ id: 3 }]);
+  expect(ZW.test(document.body.innerHTML)).toBe(false);
+});
+
+test('does not re-process its own writes', async () => {
+  document.body.innerHTML = `<p id="p">${m(1, 'a')}</p>`;
+  const sc = scan();
+  const fn = vi.fn();
+  sc.subscribe(fn);
+  $('#p').firstChild!.nodeValue = m(5, 'neu');
+  await flush();
+  await flush();
+  await flush();
+  expect(fn).toHaveBeenCalledTimes(1);
+});
+
+test('mutations without markers do not notify', async () => {
+  document.body.innerHTML = '<p id="p">x</p>';
+  const sc = scan();
+  const fn = vi.fn();
+  sc.subscribe(fn);
+  $('#p').textContent = 'plain';
+  await flush();
+  expect(fn).not.toHaveBeenCalled();
+});
+
+test('ignores nodes matched by ignore()', async () => {
+  document.body.innerHTML = `<div id="host"><p>${m(1, 'x')}</p></div><p id="p">${m(2, 'y')}</p>`;
+  const host = $('#host');
+  const sc = scan((n) => host.contains(n));
+  expect(host.textContent).toContain('x');
+  expect(ZW.test(host.innerHTML)).toBe(true);
+  expect(sc.allBindings().map((b) => b.id)).toEqual([2]);
+});
+
+test('hasBindingWithin finds descendant bindings', () => {
+  document.body.innerHTML = `<a id="a" href="#"><svg></svg><span>${m(6, 'Go')}</span></a><a id="b" href="#">x</a>`;
+  const sc = scan();
+  expect(sc.hasBindingWithin($('#a'))).toBe(true);
+  expect(sc.hasBindingWithin($('#b'))).toBe(false);
+});
+
+test('closestBound walks up to the bound ancestor', () => {
+  document.body.innerHTML = `<p id="p">${START}${encodeId(1)}${SEP}a <b id="b">b</b>${END}</p>`;
+  const sc = scan();
+  expect(sc.closestBound($('#b'))).toBe($('#p'));
+  expect(sc.closestBound(document.body)).toBeNull();
+});
+
+test('removed elements drop out of allBindings', async () => {
+  document.body.innerHTML = `<p id="p">${m(1, 'a')}</p><p id="q">${m(2, 'b')}</p>`;
+  const sc = scan();
+  $('#p').remove();
+  await flush();
+  expect(sc.allBindings().map((b) => b.id)).toEqual([2]);
+});
+
+test('removed bound elements are released; later removals stay cheap', async () => {
+  document.body.innerHTML = '<div id="app"></div><p id="plain">x</p>';
+  const sc = scan();
+  const app = $('#app');
+  for (let n = 0; n < 100; n++) {
+    const p = document.createElement('p');
+    p.textContent = m(n, `tick ${n}`);
+    app.replaceChildren(p);
+    await flush();
+  }
+  const contains = vi.spyOn(Node.prototype, 'contains');
+  $('#plain').remove();
+  await flush();
+  expect(contains.mock.calls.length).toBeLessThan(10);
+  contains.mockRestore();
+  expect(sc.allBindings()).toHaveLength(1);
+});
+
+test('an element detached and re-attached keeps its attribute bindings', async () => {
+  document.body.innerHTML = `<div id="panel"><a id="a" href="#"><img alt="${m(4, 'Logo')}"></a></div>`;
+  const sc = scan();
+  const link = $('#a');
+  const panel = $('#panel');
+  link.remove();
+  await flush();
+  panel.append(link);
+  await flush();
+  expect(sc.hasBindingWithin(link)).toBe(true);
+});

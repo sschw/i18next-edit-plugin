@@ -1,0 +1,52 @@
+import type { i18n } from 'i18next';
+
+export interface EditPluginOptions {
+  /** Force on/off. Default: on when the URL has `?<queryParam>`, remembered for the tab. */
+  enabled?: boolean | (() => boolean);
+  /** URL parameter that switches the editor on (`?i18n-edit`) or off (`?i18n-edit=0`). */
+  queryParam?: string;
+  /**
+   * Returns the original file for `(lng, ns)`: raw JSON text (best, keeps exact order),
+   * a parsed object, `null` when the file does not exist, or `undefined` to fall through.
+   */
+  loadSource?: (lng: string, ns: string) => Promise<string | object | null | undefined>;
+  /** Path of a file inside the exported zip. Default `{{lng}}/{{ns}}.json`. */
+  filePath?: string;
+  /** Name of a single downloaded file. Default `{{lng}}-{{ns}}.json`. */
+  fileName?: string;
+  /** Formatting for generated files; detected from the source when available. */
+  format?: { indent?: string | number; eol?: '\n' | '\r\n'; finalNewline?: boolean };
+  /** Sort keys alphabetically in exported files instead of keeping the source order. */
+  sortKeys?: boolean;
+  /** localStorage key prefix for pending edits. Default `i18next-edit`. */
+  storageKey?: string;
+  /** Called after every saved edit, e.g. to refresh UI that doesn't listen to i18next events. */
+  onEdit?: (edit: { lng: string; ns: string; key: string; value: string }) => void;
+  /** Attributes scanned for translations. */
+  attributes?: string[];
+  /** Languages offered in the toolbar's language switch. */
+  languages?: string[];
+}
+
+export type ResolvedOptions = Required<
+  Omit<EditPluginOptions, 'enabled' | 'loadSource' | 'onEdit' | 'languages' | 'format'>
+> &
+  Pick<EditPluginOptions, 'loadSource' | 'onEdit' | 'languages' | 'format'>;
+
+export interface RegistryEntry {
+  id: number;
+  key: string;
+  ns: string;
+  lng: string;
+  usedLng: string | undefined;
+  params: Record<string, unknown>;
+  missing: boolean;
+}
+
+export interface Registry {
+  register(e: Omit<RegistryEntry, 'id'>): number;
+  get(id: number): RegistryEntry | undefined;
+  readonly size: number;
+}
+
+export type StartEditor = (i18n: i18n, registry: Registry, options: ResolvedOptions) => void;
