@@ -1,9 +1,9 @@
 import type { Binding, Scanner } from '../scanner';
 import type { Toolbar } from './toolbar';
 
-/** Elements whose click does something (navigate, submit, toggle) that edit mode must block. */
+/** Elements that react to clicks (navigate, submit, toggle, take input). */
 const INTERACTIVE =
-  'a,button,label,summary,select,[role=button],[role=link],input[type=submit],input[type=button],input[type=reset]';
+  'a,button,label,summary,select,input,textarea,[role=button],[role=link],[role=checkbox],[role=switch],[role=tab],[role=menuitem],[role=option]';
 
 /** Space between a translated element and its hover outline, in pixels. */
 const OUTLINE_GAP = 2;
@@ -61,11 +61,20 @@ export function createInteraction(ctx: {
     return target instanceof Node ? target.parentElement : null;
   };
 
-  const shouldBlock = (target: Element) => {
-    if (scanner.closestBound(target)) return true;
-    const interactive = target.closest(INTERACTIVE);
-    return Boolean(interactive && scanner.hasBindingWithin(interactive));
+  /**
+   * Whether edit mode takes over at `target`. A link or button (or one around it) counts when it
+   * contains a translation; without one it keeps working, even inside a translated text.
+   */
+  const isEditable = (target: Element): boolean => {
+    let interactive = target.closest(INTERACTIVE);
+    if (!interactive) return scanner.closestBound(target) !== null;
+    for (; interactive; interactive = interactive.parentElement?.closest(INTERACTIVE) ?? null) {
+      if (scanner.hasBindingWithin(interactive)) return true;
+    }
+    return false;
   };
+  const editableElementAt = (target: Element | null) =>
+    target && isEditable(target) ? scanner.closestBound(target) : null;
 
   const block = (event: Event) => {
     event.preventDefault();
@@ -90,19 +99,18 @@ export function createInteraction(ctx: {
   const onClick = (event: Event) => {
     if (!isEditingPageEvent(event)) return;
     const target = targetOf(event);
-    if (target && shouldBlock(target)) block(event);
+    if (target && isEditable(target)) block(event);
   };
 
   const onSubmit = (event: Event) => {
     if (!isEditingPageEvent(event)) return;
     const submitter = (event as SubmitEvent).submitter;
-    if (submitter && shouldBlock(submitter)) block(event);
+    if (submitter && isEditable(submitter)) block(event);
   };
 
   const onDoubleClick = (event: Event) => {
     if (!isEditingPageEvent(event)) return;
-    const target = targetOf(event);
-    const boundElement = target && scanner.closestBound(target);
+    const boundElement = editableElementAt(targetOf(event));
     if (!boundElement) return;
     block(event);
     doc.getSelection?.()?.removeAllRanges();
@@ -114,8 +122,7 @@ export function createInteraction(ctx: {
     if (!toolbar.editMode) return;
     // Over the toolbar (or while dragging it) the outline would only get in the way.
     if (isFromEditorUi(event)) return hideOutline();
-    const target = targetOf(event);
-    const boundElement = target && scanner.closestBound(target);
+    const boundElement = editableElementAt(targetOf(event));
     if (!boundElement) return hideOutline();
     outlinedElement = boundElement;
     positionOutline();

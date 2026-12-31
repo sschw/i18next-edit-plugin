@@ -1,6 +1,8 @@
 import type { i18n } from 'i18next';
-import type { StartEditor } from '../types';
-import { createEditStore } from './edits';
+import type { ResolvedOptions, StartEditor } from '../types';
+import type { EditContext } from './context';
+import { createEditStore, type AppliedEdit } from './edits';
+import { resolveOptions } from './options';
 import { rerender } from './rerender';
 import { createScanner } from './scanner';
 import { openEditDialog } from './ui/dialog';
@@ -8,22 +10,39 @@ import { createInteraction } from './ui/interaction';
 import { createShadowRoot } from './ui/root';
 import { createToolbar } from './ui/toolbar';
 
-const started = new WeakSet<i18n>();
-
 const insideEditor = (n: Node): boolean => {
   const el = n instanceof Element ? n : n.parentElement;
   return Boolean(el?.closest('[data-i18next-edit-root]'));
 };
 
-/** Entry point of the lazily loaded editor chunk. */
-export const startEditor: StartEditor = (instance, registry, options) => {
-  if (started.has(instance)) return;
-  started.add(instance);
+/**
+ * Entry point of the lazily loaded editor chunk. The first i18next instance on the page starts
+ * the editor; further ones join it.
+ */
+export const startEditor: StartEditor = (instance, registry, pluginOptions) => {
+  if (registry.addInstance) return registry.addInstance(instance, pluginOptions);
+  const options = resolveOptions(pluginOptions);
 
   const { root } = createShadowRoot(document);
-  const store = createEditStore(instance, options.storageKey);
   const scanner = createScanner(document, options.attributes, insideEditor);
-  const toolbar = createToolbar({ root, i18n: instance, store, options });
+  const contexts: EditContext[] = [];
+
+  const createContext = (i18n: i18n, options: ResolvedOptions): EditContext => {
+    const store = createEditStore(i18n, options.storageKey);
+    const showEdits = (edits: AppliedEdit[]) =>
+      rerender({ i18n, scanner, registry, onEdit: options.onEdit }, edits);
+    store.onRemoteEdits(showEdits);
+    const context = { i18n, store, options, showEdits };
+    contexts.push(context);
+    return context;
+  };
+  /** Persisted edits were applied by the store; let the app re-render with them. */
+  const showPersistedEdits = ({ i18n, store }: EditContext) => {
+    if (store.list().length > 0) i18n.emit('languageChanged', i18n.language);
+  };
+
+  const mainContext = createContext(instance, options);
+  const toolbar = createToolbar({ root, ...mainContext });
   createInteraction({
     doc: document,
     root,
@@ -32,15 +51,19 @@ export const startEditor: StartEditor = (instance, registry, options) => {
     openDialog: (bindings) =>
       openEditDialog({
         root,
-        i18n: instance,
         registry,
-        store,
         bindings,
-        onSaved: (edit) =>
-          rerender({ i18n: instance, scanner, registry, onEdit: options.onEdit }, edit),
+        contextFor: (entry) =>
+          entry.i18n ? contexts.find(({ i18n }) => i18n === entry.i18n) : mainContext,
       }),
   });
-
-  // Persisted edits were applied to the store above; let the app re-render with them.
-  if (store.list().length > 0) instance.emit('languageChanged', instance.language);
+  registry.addInstance = (i18n, pluginOptions) => {
+    if (contexts.some((context) => context.i18n === i18n)) return;
+    const options = resolveOptions(pluginOptions);
+    scanner.addAttributes(options.attributes);
+    const context = createContext(i18n, options);
+    toolbar.addContext(context);
+    showPersistedEdits(context);
+  };
+  showPersistedEdits(mainContext);
 };

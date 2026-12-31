@@ -1,6 +1,7 @@
 import type { i18n } from 'i18next';
 import type { Registry, RegistryEntry } from '../../types';
-import type { EditRecord, EditStore } from '../edits';
+import type { EditContext } from '../context';
+import type { AppliedEdit, EditRecord, EditStore } from '../edits';
 import { stringResource } from '../i18n-utils';
 import type { Binding } from '../scanner';
 import { diffTemplateTokens } from '../template';
@@ -13,7 +14,9 @@ interface EntryTexts {
   record: EditRecord | undefined;
   /** Current value in i18next for `lng`. */
   current: string | undefined;
+  /** Text shown instead while the key is missing in `lng`, and where it comes from. */
   fallbackText: string | undefined;
+  fallbackName: string | undefined;
   /** Source text the edit replaces. */
   original: string | undefined;
 }
@@ -21,8 +24,12 @@ interface EntryTexts {
 /** The text an edit replaces: the source's current text if it changed since the edit. */
 const sourceText = (record: EditRecord) => (record.stale ? record.source : record.original);
 
+/** The instance a translation belongs to. */
+type DialogContext = Pick<EditContext, 'i18n' | 'store' | 'showEdits'>;
+
 /** Text typed for one translation, kept while the dialog is open. */
 interface Draft {
+  context: DialogContext;
   entry: RegistryEntry;
   isFallback: boolean;
   initial: string;
@@ -35,11 +42,13 @@ function entryTexts(instance: i18n, store: EditStore, entry: RegistryEntry): Ent
   const { lng, ns, key, usedLng } = entry;
   const record = store.get(lng, ns, key);
   const current = stringResource(instance, lng, ns, key);
+  const fallbackResource = usedLng ? stringResource(instance, usedLng, ns, key) : undefined;
   return {
     isFallback: !entry.missing && usedLng !== undefined && usedLng !== lng,
     record,
     current,
-    fallbackText: usedLng ? stringResource(instance, usedLng, ns, key) : undefined,
+    fallbackText: fallbackResource ?? entry.defaultValue,
+    fallbackName: fallbackResource === undefined ? 'default text' : usedLng,
     original: record ? sourceText(record) : current,
   };
 }
@@ -91,13 +100,12 @@ function showDialog(dialog: HTMLDialogElement): void {
 
 export function openEditDialog(ctx: {
   root: ShadowRoot;
-  i18n: i18n;
   registry: Registry;
-  store: EditStore;
   bindings: Binding[];
-  onSaved(edit: EditRecord): void;
+  /** `undefined` when the editor doesn't know the instance (yet). */
+  contextFor(entry: RegistryEntry): DialogContext | undefined;
 }): HTMLDialogElement {
-  const { root, i18n: instance, registry, store, bindings } = ctx;
+  const { root, registry, bindings } = ctx;
   root.querySelector('dialog[data-part="dialog"]')?.remove();
 
   const dialog = el('dialog', { part: 'dialog' });
@@ -127,15 +135,17 @@ export function openEditDialog(ctx: {
     return (sameName.length > 1 ? `${name}: ${entry?.key ?? '?'}` : name) + suffix;
   };
 
-  const saveDraft = ({ entry, isFallback, value }: Draft): EditRecord => {
+  const saveDraft = ({ context, entry, isFallback, value }: Draft): AppliedEdit => {
     const { lng, ns, key, usedLng } = entry;
     const fallback = isFallback && usedLng ? { fallbackLng: usedLng } : {};
-    return store.save({ lng, ns, key, value, ...fallback });
+    context.store.save({ lng, ns, key, value, ...fallback });
+    return { lng, ns, key, value };
   };
 
-  const renderEntry = (entry: RegistryEntry): HTMLElement[] => {
-    const { lng, ns, key, usedLng } = entry;
-    const { isFallback, record, current, fallbackText, original } = entryTexts(
+  const renderEntry = (entry: RegistryEntry, context: DialogContext): HTMLElement[] => {
+    const { lng, ns, key } = entry;
+    const { i18n: instance, store } = context;
+    const { isFallback, record, current, fallbackText, fallbackName, original } = entryTexts(
       instance,
       store,
       entry,
@@ -143,7 +153,9 @@ export function openEditDialog(ctx: {
     const reference = original ?? fallbackText ?? '';
 
     const originalLabel =
-      original === undefined && fallbackText !== undefined ? `Original (${usedLng})` : 'Original';
+      original === undefined && fallbackText !== undefined
+        ? `Original (${fallbackName})`
+        : 'Original';
     const originalBox = el('div', {
       part: 'original',
       className: 'original',
@@ -151,8 +163,14 @@ export function openEditDialog(ctx: {
     });
 
     const textarea = el('textarea', { part: 'value' });
-    const initial = record?.value ?? current ?? (entry.missing ? '' : (fallbackText ?? ''));
-    const draft = drafts.get(draftId(entry)) ?? { entry, isFallback, initial, value: initial };
+    const initial = record?.value ?? current ?? fallbackText ?? '';
+    const draft = drafts.get(draftId(entry)) ?? {
+      context,
+      entry,
+      isFallback,
+      initial,
+      value: initial,
+    };
     drafts.set(draftId(entry), draft);
     textarea.value = draft.value;
     textarea.spellcheck = true;
@@ -173,9 +191,14 @@ export function openEditDialog(ctx: {
       draft.value = textarea.value;
       // Everything typed in this dialog; with nothing typed, the shown text as it is.
       const unsaved = unsavedDrafts();
-      const saved = (unsaved.length > 0 ? unsaved : [draft]).map(saveDraft);
+      const savedByContext = new Map<DialogContext, AppliedEdit[]>();
+      for (const saving of unsaved.length > 0 ? unsaved : [draft]) {
+        const saved = savedByContext.get(saving.context) ?? [];
+        saved.push(saveDraft(saving));
+        savedByContext.set(saving.context, saved);
+      }
       close();
-      saved.forEach((edit) => ctx.onSaved(edit));
+      savedByContext.forEach((edits, { showEdits }) => showEdits(edits));
     };
     const revert = () => {
       const reverted = store.get(lng, ns, key);
@@ -183,7 +206,7 @@ export function openEditDialog(ctx: {
       drafts.delete(draftId(entry));
       const keepOpen = unsavedDrafts().length > 0;
       if (!keepOpen) close();
-      if (reverted) ctx.onSaved({ ...reverted, value: sourceText(reverted) ?? '' });
+      if (reverted) context.showEdits([{ lng, ns, key, value: sourceText(reverted) }]);
       if (keepOpen) render();
     };
 
@@ -251,7 +274,8 @@ export function openEditDialog(ctx: {
     if (bindings.length > 1) dialog.append(renderPicker());
     const binding = bindings[selectedIndex];
     const entry = binding ? registry.get(binding.id) : undefined;
-    dialog.append(...(entry ? renderEntry(entry) : renderUnavailable()));
+    const context = entry && ctx.contextFor(entry);
+    dialog.append(...(context ? renderEntry(entry, context) : renderUnavailable()));
     dialog.querySelector('textarea')?.focus();
   };
 

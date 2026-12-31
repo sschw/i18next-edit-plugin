@@ -39,10 +39,10 @@ const BOM = '\uFEFF';
 const compareStrings = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /** Sorts by language, then namespace. */
-const compareFiles = (a: ChangedFile, b: ChangedFile) =>
+export const compareFiles = (a: ChangedFile, b: ChangedFile) =>
   compareStrings(a.lng, b.lng) || compareStrings(a.ns, b.ns);
 
-export function listChangedFiles(store: EditStore): ChangedFile[] {
+export function listChangedFiles(store: Pick<EditStore, 'list'>): ChangedFile[] {
   const filesById = new Map<string, ChangedFile>();
   for (const record of store.list()) {
     if (record.value === record.original) continue;

@@ -1,11 +1,17 @@
 import type { i18n } from 'i18next';
-import type { ResolvedOptions } from '../../types';
 import { attempt, getStorage } from '../../core/storage';
-import type { EditStore } from '../edits';
+import { pendingEdits, type EditContext } from '../context';
 import { downloadText, downloadZip } from '../download';
-import { buildFile, listChangedFiles, type BuiltFile, type ChangedFile } from '../exporter';
+import {
+  buildFile,
+  compareFiles,
+  listChangedFiles,
+  type BuiltFile,
+  type ChangedFile,
+} from '../exporter';
 import { bundleId, storeData } from '../i18n-utils';
 import { fillTemplate } from '../template';
+import type { ZipFile } from '../zip';
 import { button, el } from './dom';
 import { makeDraggable } from './drag';
 
@@ -16,6 +22,30 @@ export interface Toolbar {
   setEditMode(on: boolean): void;
   onEditModeChange(listener: (on: boolean) => void): () => void;
   destroy(): void;
+}
+
+export interface EditorToolbar extends Toolbar {
+  /** Adds a further i18next instance to the language switch and the export. */
+  addContext(context: EditContext): void;
+}
+
+/** A changed file and the instance it belongs to. */
+interface ContextFile extends ChangedFile {
+  context: EditContext;
+}
+
+const fileId = ({ context, lng, ns }: ContextFile) =>
+  JSON.stringify([context.options.storageKey, bundleId(lng, ns)]);
+
+/** Two instances can have a file with the same path: number the later ones. */
+function withUniquePaths(files: ZipFile[]): ZipFile[] {
+  const used = new Set<string>();
+  return files.map(({ path, content }) => {
+    let unique = path;
+    for (let n = 2; used.has(unique); n++) unique = path.replace(/(\.[^./]*)?$/, ` (${n})$1`);
+    used.add(unique);
+    return { path: unique, content };
+  });
 }
 
 /** Languages for the language switch: configured, else `supportedLngs`, else the loaded ones. */
@@ -53,17 +83,17 @@ const errorMessage = (error: unknown) => (error instanceof Error ? error.message
 
 const plural = (count: number, word: string) => `${count} ${count === 1 ? word : `${word}s`}`;
 
-export function createToolbar(ctx: {
-  root: ShadowRoot;
-  i18n: i18n;
-  store: EditStore;
-  options: ResolvedOptions;
-  /** Where edit mode is remembered for the tab. Default: sessionStorage. */
-  session?: Storage;
-  /** Where the toolbar position is remembered. Default: localStorage. */
-  storage?: Storage;
-}): Toolbar {
-  const { root, i18n: instance, store, options } = ctx;
+export function createToolbar(
+  ctx: EditContext & {
+    root: ShadowRoot;
+    /** Where edit mode is remembered for the tab. Default: sessionStorage. */
+    session?: Storage;
+    /** Where the toolbar position is remembered. Default: localStorage. */
+    storage?: Storage;
+  },
+): EditorToolbar {
+  const { root, i18n: mainInstance, options: mainOptions } = ctx;
+  const contexts: EditContext[] = [];
   const session = ctx.session ?? getStorage('session');
 
   let editMode = attempt(() => session?.getItem(MODE_KEY)) === 'edit';
@@ -78,14 +108,15 @@ export function createToolbar(ctx: {
   const draggable = makeDraggable({
     panel: container,
     storage: ctx.storage ?? getStorage('local'),
-    storageKey: `${options.storageKey}:position`,
+    storageKey: `${mainOptions.storageKey}:position`,
   });
 
   /** Builds a file and remembers what the Export menu should say about it. */
-  const buildAndRecord = async (lng: string, ns: string): Promise<BuiltFile> => {
-    const file = await buildFile(instance, store, lng, ns, options);
-    builtFiles.set(bundleId(lng, ns), file);
-    return file;
+  const buildAndRecord = async (file: ContextFile): Promise<BuiltFile> => {
+    const { i18n, store, options } = file.context;
+    const built = await buildFile(i18n, store, file.lng, file.ns, options);
+    builtFiles.set(fileId(file), built);
+    return built;
   };
 
   const runExport = (task: () => Promise<unknown>) => {
@@ -99,34 +130,40 @@ export function createToolbar(ctx: {
       });
   };
 
-  const downloadFile = (file: ChangedFile) =>
+  const downloadFile = (file: ContextFile) =>
     runExport(async () => {
-      const built = await buildAndRecord(file.lng, file.ns);
+      const built = await buildAndRecord(file);
       downloadText(built.fileName, built.content);
     });
 
-  const downloadAll = (files: ChangedFile[]) =>
+  const downloadAll = (files: ContextFile[]) =>
     runExport(async () => {
-      const built = await Promise.all(files.map((file) => buildAndRecord(file.lng, file.ns)));
       downloadZip(
         'translations.zip',
-        built.map(({ path, content }) => ({ path, content })),
+        withUniquePaths(await Promise.all(files.map(buildAndRecord))),
       );
     });
 
+  const editCount = () =>
+    pendingEdits(contexts).reduce((total, { records }) => total + records.length, 0);
+
+  const changedFiles = (): ContextFile[] =>
+    pendingEdits(contexts)
+      .flatMap(({ context, records }) =>
+        listChangedFiles({ list: () => records }).map((file) => ({ ...file, context })),
+      )
+      .sort(compareFiles);
+
   const discardAll = () => {
-    const total = store.list().length;
-    if (globalThis.confirm(`Discard all ${total} edits? This cannot be undone.`)) {
-      store.discardAll();
-      instance.emit('languageChanged', instance.language);
-    }
+    if (!globalThis.confirm(`Discard all ${editCount()} edits? This cannot be undone.`)) return;
+    for (const { store, showEdits } of [...contexts]) showEdits(store.discardAll());
   };
 
   const note = (part: string, text: string) => el('span', { part, className: 'note', text });
 
-  const renderFileRow = (file: ChangedFile): HTMLElement => {
-    const built = builtFiles.get(bundleId(file.lng, file.ns));
-    const label = `${fillTemplate(options.filePath, file.lng, file.ns)} — ${plural(file.changes, 'change')}`;
+  const renderFileRow = (file: ContextFile): HTMLElement => {
+    const built = builtFiles.get(fileId(file));
+    const label = `${fillTemplate(file.context.options.filePath, file.lng, file.ns)} — ${plural(file.changes, 'change')}`;
     return el(
       'div',
       { part: 'file-row', className: 'row' },
@@ -149,7 +186,7 @@ export function createToolbar(ctx: {
     );
   };
 
-  const renderMenuActions = (files: ChangedFile[]): HTMLElement | null => {
+  const renderMenuActions = (files: ContextFile[]): HTMLElement | null => {
     const actions = el(
       'div',
       { className: 'actions' },
@@ -158,18 +195,17 @@ export function createToolbar(ctx: {
           className: 'primary',
           onClick: () => downloadAll(files),
         }),
-      store.list().length > 0 &&
+      editCount() > 0 &&
         button('Discard all edits', 'discard', { className: 'danger', onClick: discardAll }),
     );
     return actions.childElementCount ? actions : null;
   };
 
-  const renderMenu = (): HTMLElement => {
-    const files = listChangedFiles(store);
+  const renderMenu = (files: ContextFile[]): HTMLElement => {
     const menu = el(
       'div',
       { part: 'menu', className: 'menu' },
-      !store.persistent &&
+      contexts.some(({ store }) => !store.persistent) &&
         el('p', {
           part: 'storage-warning',
           className: 'warning',
@@ -189,17 +225,23 @@ export function createToolbar(ctx: {
   const renderLanguageSelect = (): HTMLSelectElement => {
     const select = el('select', { part: 'lang' });
     select.setAttribute('aria-label', 'Language');
-    const languages = languageList(instance, options.languages);
+    const languagesOf = ({ i18n, options }: EditContext) => languageList(i18n, options.languages);
+    const languages = [...new Set(contexts.flatMap(languagesOf))];
     for (const lng of languages) {
       const option = el('option', { text: lng.toUpperCase() });
       option.value = lng;
       select.append(option);
     }
     // `resolvedLanguage` is a fallback while the chosen language has no translations yet.
-    select.value = languages.includes(instance.language)
-      ? instance.language
-      : (instance.resolvedLanguage ?? instance.language);
-    select.addEventListener('change', () => void instance.changeLanguage(select.value));
+    const { language, resolvedLanguage } = mainInstance;
+    select.value = languages.includes(language) ? language : (resolvedLanguage ?? language);
+    select.addEventListener('change', () => {
+      for (const context of contexts) {
+        if (languagesOf(context).includes(select.value)) {
+          void context.i18n.changeLanguage(select.value);
+        }
+      }
+    });
     return select;
   };
 
@@ -225,17 +267,18 @@ export function createToolbar(ctx: {
     return [dragHandle(), toggle];
   };
 
-  const renderEditing = (count: number): HTMLElement[] => [
+  const renderEditing = (count: number, files: ContextFile[]): HTMLElement[] => [
     dragHandle(),
     renderLanguageSelect(),
     renderExportButton(count),
     button('Exit', 'exit', { onClick: () => setEditMode(false) }),
-    renderMenu(),
+    renderMenu(files),
   ];
 
   function render() {
-    const count = store.changeCount();
-    container.replaceChildren(...(editMode ? renderEditing(count) : renderCollapsed(count)));
+    const files = changedFiles();
+    const count = files.reduce((total, file) => total + file.changes, 0);
+    container.replaceChildren(...(editMode ? renderEditing(count, files) : renderCollapsed(count)));
     // The width changes between states: keep the toolbar on screen.
     draggable.update();
   }
@@ -260,24 +303,32 @@ export function createToolbar(ctx: {
   };
   const onLanguageChanged = () => render();
 
+  const unsubscribers: (() => void)[] = [];
+  const addContext = (context: EditContext) => {
+    contexts.push(context);
+    context.i18n.on('languageChanged', onLanguageChanged);
+    unsubscribers.push(context.store.subscribe(render), () =>
+      context.i18n.off('languageChanged', onLanguageChanged),
+    );
+    render();
+  };
+
   document.addEventListener('keydown', onShortcut, true);
-  instance.on('languageChanged', onLanguageChanged);
-  const unsubscribe = store.subscribe(render);
-  render();
+  addContext({ i18n: ctx.i18n, store: ctx.store, options: ctx.options, showEdits: ctx.showEdits });
 
   return {
     get editMode() {
       return editMode;
     },
     setEditMode,
+    addContext,
     onEditModeChange(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
     destroy() {
       document.removeEventListener('keydown', onShortcut, true);
-      instance.off('languageChanged', onLanguageChanged);
-      unsubscribe();
+      unsubscribers.forEach((unsubscribe) => unsubscribe());
       listeners.clear();
       draggable.destroy();
       container.remove();

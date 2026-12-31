@@ -53,3 +53,19 @@ test('re-applies persisted edits and asks the app to re-render', () => {
   expect(i.t('a')).toBe('AA');
   expect(changed).toHaveBeenCalledWith('de');
 });
+
+test('an edit from another tab updates the page', async () => {
+  const registry = createRegistry();
+  startEditor(i, registry, opts());
+  const changed = vi.fn();
+  i.on('languageChanged', changed);
+  localStorage.setItem(
+    'i18next-edit:edits',
+    JSON.stringify([
+      { lng: 'de', ns: 'translation', key: 'a', value: 'Tab 2', original: 'A', updatedAt: 1 },
+    ]),
+  );
+  window.dispatchEvent(new StorageEvent('storage', { key: 'i18next-edit:edits' }));
+  expect(changed).toHaveBeenCalledWith('de');
+  expect(i.t('a')).toBe('Tab 2');
+});

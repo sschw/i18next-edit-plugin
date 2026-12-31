@@ -448,3 +448,30 @@ describe('hasOnlyEdits', () => {
     expect(s.hasOnlyEdits('de', 'common')).toBe(false);
   });
 });
+
+test('discardAll returns the texts that are shown again', () => {
+  const s = createEditStore(i, 'k', mem);
+  s.save({ lng: 'de', ns: 'common', key: 'a', value: 'X' });
+  s.save({ lng: 'de', ns: 'common', key: 'only', value: 'Y', fallbackLng: 'en' });
+  expect(s.discardAll()).toEqual([
+    { lng: 'de', ns: 'common', key: 'a', value: 'A' },
+    { lng: 'de', ns: 'common', key: 'only', value: undefined },
+  ]);
+});
+
+test('edits and reverts from another tab are reported', () => {
+  const s = createEditStore(i, 'k', mem);
+  const seen: unknown[] = [];
+  s.onRemoteEdits((edits) => seen.push(...edits));
+  const storageEvent = () => window.dispatchEvent(new StorageEvent('storage', { key: 'k:edits' }));
+  persisted({ lng: 'de', ns: 'common', key: 'a', value: 'Remote', original: 'A' });
+  storageEvent();
+  storageEvent();
+  persisted();
+  storageEvent();
+  expect(seen).toEqual([
+    { lng: 'de', ns: 'common', key: 'a', value: 'Remote' },
+    { lng: 'de', ns: 'common', key: 'a', value: 'A' },
+  ]);
+  s.dispose();
+});

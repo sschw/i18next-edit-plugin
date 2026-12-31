@@ -1,7 +1,7 @@
 import i18next, { type i18n, type InitOptions } from 'i18next';
-import { createEditStore, type EditStore } from '../src/editor/edits';
+import { createEditStore, type AppliedEdit, type EditStore } from '../src/editor/edits';
 import { createShadowRoot } from '../src/editor/ui/root';
-import { createToolbar, languageList, type Toolbar } from '../src/editor/ui/toolbar';
+import { createToolbar, languageList, type EditorToolbar } from '../src/editor/ui/toolbar';
 import { opts } from './helpers/options';
 import { fakeStorage, throwingStorage } from './helpers/storage';
 
@@ -23,7 +23,8 @@ let session: Storage;
 let positionStorage: Storage;
 let root: ShadowRoot;
 let host: HTMLElement;
-let tb: Toolbar;
+let tb: EditorToolbar;
+let showEdits: ReturnType<typeof vi.fn<(edits: AppliedEdit[]) => void>>;
 
 async function inst(init: InitOptions = {}) {
   const x = i18next.createInstance();
@@ -44,11 +45,13 @@ function setup(o: { session?: Storage; storage?: Storage } = {}) {
   store = createEditStore(i, 'k', o.storage ?? fakeStorage());
   ({ root, host } = createShadowRoot(document));
   positionStorage = fakeStorage();
+  showEdits = vi.fn<(edits: AppliedEdit[]) => void>();
   tb = createToolbar({
     root,
     i18n: i,
     store,
     options: opts({ loadSource }),
+    showEdits,
     session,
     storage: positionStorage,
   });
@@ -234,7 +237,7 @@ test('approximate notice shown after building from memory', async () => {
   session = fakeStorage();
   store = createEditStore(i, 'k', fakeStorage());
   ({ root, host } = createShadowRoot(document));
-  tb = createToolbar({ root, i18n: i, store, options: opts(), session });
+  tb = createToolbar({ root, i18n: i, store, options: opts(), showEdits, session });
   store.save({ lng: 'de', ns: 'common', key: 'a', value: 'eins' });
   click('toggle');
   click('export');
@@ -257,6 +260,10 @@ test('discard asks confirm with exact copy and clears store', () => {
   click('discard');
   expect(c).toHaveBeenCalledWith('Discard all 2 edits? This cannot be undone.');
   expect(store.list()).toEqual([]);
+  expect(showEdits).toHaveBeenCalledWith([
+    { lng: 'de', ns: 'common', key: 'a', value: '1' },
+    { lng: 'de', ns: 'common', key: 'b', value: '2' },
+  ]);
   vi.unstubAllGlobals();
 });
 
@@ -312,6 +319,7 @@ test('export failures are shown in the menu, not only in the console', async () 
     i18n: i,
     store,
     options: opts({ loadSource: async () => '{"a": "1"}', filePath: '{{lng}}/{{ns}}.json' }),
+    showEdits,
     session,
   });
   store.save({ lng: 'de', ns: 'common', key: 'a.deeper.x', value: 'nope' });
@@ -419,4 +427,100 @@ test('an export that holds only the edited keys says so', async () => {
   );
   expect(downloadText).toHaveBeenCalled();
   delete files['de/cart'];
+});
+
+describe('two i18next instances', () => {
+  let shared: Storage;
+  let other: i18n;
+  let otherStore: EditStore;
+  const otherFiles = '{\n  "o": "O"\n}\n';
+
+  async function setupTwo(storageKey = 'i18next-edit') {
+    shared = fakeStorage();
+    setup({ storage: shared });
+    other = await inst({
+      ns: ['other'],
+      defaultNS: 'other',
+      supportedLngs: ['de', 'fr'],
+      resources: { de: { other: { o: 'O' } } },
+    });
+    otherStore = createEditStore(other, storageKey === 'i18next-edit' ? 'k' : 'k2', shared);
+    tb.addContext({
+      i18n: other,
+      store: otherStore,
+      options: opts({ loadSource: async () => otherFiles, storageKey }),
+      showEdits: vi.fn(),
+    });
+    click('toggle');
+  }
+
+  test('the menu lists the edits of both, each once', async () => {
+    await setupTwo();
+    store.save({ lng: 'de', ns: 'common', key: 'a', value: 'eins' });
+    // Saving merges what is stored, so the second store now also knows the first edit.
+    otherStore.save({ lng: 'de', ns: 'other', key: 'o', value: 'Oh' });
+    expect(otherStore.list()).toHaveLength(2);
+    click('export');
+    expect(parts('file-row').map((row) => row.textContent)).toEqual([
+      'de/common.json — 1 changeDownload',
+      'de/other.json — 1 changeDownload',
+    ]);
+    expect(part('badge')!.textContent).toBe('2');
+  });
+
+  test('an edit reverted in its own instance is gone from the menu', async () => {
+    await setupTwo();
+    store.save({ lng: 'de', ns: 'common', key: 'a', value: 'eins' });
+    otherStore.save({ lng: 'de', ns: 'other', key: 'o', value: 'Oh' });
+    store.revert('de', 'common', 'a');
+    expect(part('badge')!.textContent).toBe('1');
+  });
+
+  test('each file is built from its own instance', async () => {
+    await setupTwo();
+    otherStore.save({ lng: 'de', ns: 'other', key: 'o', value: 'Oh' });
+    click('export');
+    click('download');
+    await vi.waitFor(() => expect(downloadText).toHaveBeenCalled());
+    expect(vi.mocked(downloadText).mock.calls[0]).toEqual([
+      'de-other.json',
+      otherFiles.replace('"O"', '"Oh"'),
+    ]);
+  });
+
+  test('files with the same path both end up in the zip', async () => {
+    await setupTwo('second');
+    other.addResourceBundle('de', 'common', { a: 'andere' });
+    store.save({ lng: 'de', ns: 'common', key: 'a', value: 'eins' });
+    otherStore.save({ lng: 'de', ns: 'common', key: 'a', value: 'zwei' });
+    click('export');
+    click('download-all');
+    await vi.waitFor(() => expect(downloadZip).toHaveBeenCalled());
+    const zipped = vi.mocked(downloadZip).mock.calls[0]![1].map((file) => file.path);
+    expect(zipped).toEqual(['de/common.json', 'de/common (2).json']);
+  });
+
+  test('discard clears both', async () => {
+    await setupTwo();
+    store.save({ lng: 'de', ns: 'common', key: 'a', value: 'eins' });
+    otherStore.save({ lng: 'de', ns: 'other', key: 'o', value: 'Oh' });
+    click('export');
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal('confirm', confirm);
+    click('discard');
+    vi.unstubAllGlobals();
+    expect(confirm).toHaveBeenCalledWith('Discard all 2 edits? This cannot be undone.');
+    expect(JSON.parse(shared.getItem('k:edits')!)).toEqual([]);
+    expect(part('badge')).toBeNull();
+  });
+
+  test('the language switch offers the languages of both and changes those that have it', async () => {
+    await setupTwo();
+    const select = part('lang') as HTMLSelectElement;
+    expect([...select.options].map((o) => o.value)).toEqual(['de', 'en', 'fr']);
+    select.value = 'fr';
+    select.dispatchEvent(new Event('change'));
+    await vi.waitFor(() => expect(other.language).toBe('fr'));
+    expect(i.language).toBe('de');
+  });
 });

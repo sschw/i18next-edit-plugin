@@ -29,7 +29,7 @@ test('rerender patches single-text-node bindings, emits languageChanged and onEd
   i.on('languageChanged', changed);
   i.addResource('de', 'translation', 'hi', 'Servus {{name}}');
   const edit = { lng: 'de', ns: 'translation', key: 'hi', value: 'Servus {{name}}' };
-  rerender({ i18n: i, scanner, registry, onEdit }, edit);
+  rerender({ i18n: i, scanner, registry, onEdit }, [edit]);
   await flush();
   expect(document.querySelector('#p')!.textContent).toBe('Servus Ana');
   expect(document.querySelector('#q')!.textContent).toBe('Hey Hallo Bo');
@@ -38,5 +38,17 @@ test('rerender patches single-text-node bindings, emits languageChanged and onEd
   expect(onEdit).toHaveBeenCalledWith(edit);
   // The patched node is still editable: it is re-bound by the scanner.
   expect(scanner.bindingsFor(document.querySelector('#p')!)).toHaveLength(1);
+  scanner.disconnect();
+});
+
+test('several edits cause a single re-render', () => {
+  const scanner = createScanner(document, [], () => false);
+  const changed = vi.fn();
+  const onEdit = vi.fn();
+  i.on('languageChanged', changed);
+  const edit = (key: string) => ({ lng: 'de', ns: 'translation', key, value: 'x' });
+  rerender({ i18n: i, scanner, registry, onEdit }, [edit('hi'), edit('other')]);
+  expect(changed).toHaveBeenCalledTimes(1);
+  expect(onEdit).toHaveBeenCalledTimes(2);
   scanner.disconnect();
 });

@@ -43,6 +43,8 @@ beforeEach(() => {
     </section>
     <div title="${m(8, 'Hinweis')}"><span id="only">${m(9, 'Info')}</span></div>
     <div title="${m(10, 'Bild')}"><img id="image" title="${m(11, 'Logo')}"></div>
+    <p id="mixed">${m(20, 'Text')} <button id="unbound">+</button><input id="check" type="checkbox"></p>
+    <a id="card" href="#c"><span>${m(21, 'Karte')}</span><button id="inner">x</button></a>
     <div title="${m(12, 'Formular')}"><input id="first" title="${m(13, 'Eins')}"><input></div>`;
   ({ root, host } = createShadowRoot(document));
   scanner = createScanner(document, ['placeholder', 'title'], (n) => host.contains(n));
@@ -170,5 +172,25 @@ describe('double-click also offers the tooltip around the text', () => {
     expect(idsFor('#other')).toEqual([7]);
     opened = [];
     expect(idsFor('#first')).toEqual([13]);
+  });
+});
+
+describe('controls without a translation of their own', () => {
+  beforeEach(() => toolbar.setEditMode(true));
+
+  test.each(['#unbound', '#check'])('%s works although the text around it is editable', (sel) => {
+    expect(fire($(sel), 'click').defaultPrevented).toBe(false);
+    fire($(sel), 'pointerover');
+    expect(outline()!.hidden).toBe(true);
+    fire($(sel), 'dblclick');
+    expect(opened).toEqual([]);
+  });
+  test('the text around them is still blocked and editable', () => {
+    expect(fire($('#mixed'), 'click').defaultPrevented).toBe(true);
+    fire($('#mixed'), 'dblclick');
+    expect(opened[0]!.map((b) => b.id)).toEqual([20]);
+  });
+  test('a control inside a translated link stays blocked, as it would follow the link', () => {
+    expect(fire($('#inner'), 'click').defaultPrevented).toBe(true);
   });
 });

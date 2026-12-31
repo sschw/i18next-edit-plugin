@@ -1,3 +1,4 @@
+import i18next from 'i18next';
 import { createRegistry } from '../src/core/registry';
 
 const E = (key: string, params: Record<string, unknown> = {}) => ({
@@ -43,4 +44,20 @@ test('re-registering an evicted entry yields a new id', () => {
   const a = r.register(E('a'));
   r.register(E('b'));
   expect(r.register(E('a'))).not.toBe(a);
+});
+
+test('a key that is no longer missing gets a new entry', () => {
+  const r = createRegistry();
+  const missing = r.register({ ...E('a'), missing: true });
+  const id = r.register(E('a'));
+  expect(id).not.toBe(missing);
+  expect(r.get(id)!.missing).toBe(false);
+});
+
+test('the same lookup in two i18next instances gives two entries', () => {
+  const r = createRegistry();
+  const [one, two] = [i18next.createInstance(), i18next.createInstance()];
+  const id = r.register({ ...E('a'), i18n: one });
+  expect(r.register({ ...E('a'), i18n: one })).toBe(id);
+  expect(r.register({ ...E('a'), i18n: two })).not.toBe(id);
 });

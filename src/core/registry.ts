@@ -1,3 +1,4 @@
+import type { i18n } from 'i18next';
 import type { Registry, RegistryEntry } from '../types';
 
 interface StoredEntry {
@@ -12,13 +13,19 @@ function sortedParams(params: Record<string, unknown>): [string, unknown][] {
 }
 
 /** Identifies identical lookups so they share one id. */
-function signatureOf(entry: Omit<RegistryEntry, 'id'>): string | undefined {
+function signatureOf(
+  entry: Omit<RegistryEntry, 'id'>,
+  instanceNumber: number | undefined,
+): string | undefined {
   try {
     return JSON.stringify([
+      instanceNumber,
       entry.key,
       entry.ns,
       entry.lng,
       entry.usedLng,
+      entry.missing,
+      entry.defaultValue,
       sortedParams(entry.params),
     ]);
   } catch {
@@ -33,6 +40,12 @@ export function createRegistry(max = 5000): Registry {
   // A Map iterates in insertion order, so re-inserting an entry makes it the newest.
   const entriesById = new Map<number, StoredEntry>();
   let nextId = 0;
+  const instances: i18n[] = [];
+
+  const instanceNumber = (instance: i18n) => {
+    if (!instances.includes(instance)) instances.push(instance);
+    return instances.indexOf(instance);
+  };
 
   const markRecentlyUsed = (id: number): StoredEntry | undefined => {
     const stored = entriesById.get(id);
@@ -51,8 +64,10 @@ export function createRegistry(max = 5000): Registry {
   };
 
   return {
+    instanceNumber,
     register(entry) {
-      const signature = signatureOf(entry) ?? `#${nextId}`;
+      const signature =
+        signatureOf(entry, entry.i18n && instanceNumber(entry.i18n)) ?? `#${nextId}`;
       const existingId = idBySignature.get(signature);
       if (existingId !== undefined && markRecentlyUsed(existingId)) return existingId;
 

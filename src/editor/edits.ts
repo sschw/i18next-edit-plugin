@@ -16,6 +16,14 @@ export interface EditRecord {
   source?: string;
 }
 
+/** A text that changed in i18next; `undefined` when the key was removed again. */
+export interface AppliedEdit {
+  lng: string;
+  ns: string;
+  key: string;
+  value: string | undefined;
+}
+
 export interface EditStore {
   list(): EditRecord[];
   get(lng: string, ns: string, key: string): EditRecord | undefined;
@@ -23,12 +31,15 @@ export interface EditStore {
     e: Omit<EditRecord, 'updatedAt' | 'stale' | 'source' | 'original'> & { original?: string },
   ): EditRecord;
   revert(lng: string, ns: string, key: string): void;
-  discardAll(): void;
+  /** Returns the texts that are shown again. */
+  discardAll(): AppliedEdit[];
   changeCount(): number;
   /** The bundle in i18next was created by edits alone; the app never loaded the real file. */
   hasOnlyEdits(lng: string, ns: string): boolean;
   readonly persistent: boolean;
   subscribe(fn: () => void): () => void;
+  /** Reports texts that changed here because of another tab. */
+  onRemoteEdits(fn: (edits: AppliedEdit[]) => void): () => void;
   dispose(): void;
 }
 
@@ -121,6 +132,7 @@ export function createEditStore(
   const itemKey = `${storageKey}:edits`;
   let records: Records = new Map();
   const listeners = new Set<() => void>();
+  const remoteListeners = new Set<(edits: AppliedEdit[]) => void>();
   let persistent = storage !== undefined;
   /** Local changes not yet merged into storage (other tabs may have written meanwhile). */
   const unsavedKeys = new Set<string>();
@@ -189,13 +201,14 @@ export function createEditStore(
   };
 
   /** Puts the source's value back into i18next: the current one if this tab has seen it. */
-  const restoreOriginal = (record: EditRecord) => {
+  const restoreOriginal = (record: EditRecord): AppliedEdit => {
     const id = recordId(record.lng, record.ns, record.key);
     const original = sourceValues.has(id) ? sourceValues.get(id) : record.original;
     sourceValues.delete(id);
+    const restored = { lng: record.lng, ns: record.ns, key: record.key, value: original };
     // An edit for a bundle this tab never loaded was never applied here; writing the
     // original would create a partial bundle and stop i18next from loading the real one.
-    if (!instance.hasResourceBundle(record.lng, record.ns)) return;
+    if (!instance.hasResourceBundle(record.lng, record.ns)) return restored;
     writtenValues.delete(id);
     writeToI18next(() => {
       if (original === undefined) {
@@ -204,14 +217,16 @@ export function createEditStore(
         instance.addResource(record.lng, record.ns, record.key, original);
       }
     });
+    return restored;
   };
 
   /** Makes `next` the current set of edits, updating i18next for every difference. */
-  const replaceRecords = (next: Records): boolean => {
+  const replaceRecords = (next: Records): { changed: boolean; edits: AppliedEdit[] } => {
+    const edits: AppliedEdit[] = [];
     let changed = false;
     for (const [key, record] of records) {
       if (!next.has(key)) {
-        restoreOriginal(record);
+        edits.push(restoreOriginal(record));
         changed = true;
       }
     }
@@ -227,10 +242,11 @@ export function createEditStore(
         continue;
       }
       if (instance.hasResourceBundle(lng, ns)) applyEdit(incoming);
+      edits.push({ lng, ns, key: incoming.key, value: incoming.value });
       changed = true;
     }
     records = next;
-    return changed;
+    return { changed, edits };
   };
 
   /** Stored state with this tab's not-yet-written changes laid over it. */
@@ -337,7 +353,9 @@ export function createEditStore(
   const onStorage = (event: StorageEvent) => {
     if (event.key !== null && event.key !== itemKey) return;
     // Lay this tab's unwritten changes over the new stored state so they survive.
-    if (replaceRecords(storedWithLocalChanges())) notify();
+    const { changed, edits } = replaceRecords(storedWithLocalChanges());
+    if (changed) notify();
+    if (edits.length > 0) remoteListeners.forEach((listener) => listener(edits));
   };
 
   records = readStored() ?? new Map();
@@ -393,14 +411,16 @@ export function createEditStore(
       notify();
     },
     discardAll() {
+      const restored: AppliedEdit[] = [];
       for (const [key, record] of records) {
-        restoreOriginal(record);
+        restored.push(restoreOriginal(record));
         unsavedKeys.delete(key);
         unsavedRemovals.add(key);
       }
       records.clear();
       persist();
       notify();
+      return restored;
     },
     changeCount: () =>
       [...records.values()].filter((record) => record.value !== record.original).length,
@@ -412,12 +432,17 @@ export function createEditStore(
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    onRemoteEdits(listener) {
+      remoteListeners.add(listener);
+      return () => remoteListeners.delete(listener);
+    },
     dispose() {
       instance.off('loaded', onLoaded);
       instance.off('initialized', applyLoadedBundles);
       instance.store?.off('added', onAdded);
       globalThis.removeEventListener?.('storage', onStorage);
       listeners.clear();
+      remoteListeners.clear();
     },
   };
 }

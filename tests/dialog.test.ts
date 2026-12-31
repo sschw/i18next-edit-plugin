@@ -1,6 +1,6 @@
 import i18next, { type i18n } from 'i18next';
 import { createRegistry } from '../src/core/registry';
-import { createEditStore, type EditRecord, type EditStore } from '../src/editor/edits';
+import { createEditStore, type AppliedEdit, type EditStore } from '../src/editor/edits';
 import type { Binding } from '../src/editor/scanner';
 import { openEditDialog } from '../src/editor/ui/dialog';
 import { createShadowRoot } from '../src/editor/ui/root';
@@ -12,7 +12,7 @@ let registry: Registry;
 let store: EditStore;
 let root: ShadowRoot;
 let host: HTMLElement;
-let onSaved: ReturnType<typeof vi.fn<(edit: EditRecord) => void>>;
+let onSaved: ReturnType<typeof vi.fn<(edit: AppliedEdit) => void>>;
 
 beforeEach(async () => {
   i = i18next.createInstance();
@@ -29,7 +29,7 @@ beforeEach(async () => {
   registry = createRegistry();
   store = createEditStore(i, 'k', fakeStorage());
   ({ root, host } = createShadowRoot(document));
-  onSaved = vi.fn<(edit: EditRecord) => void>();
+  onSaved = vi.fn<(edit: AppliedEdit) => void>();
 });
 afterEach(() => {
   host.remove();
@@ -65,7 +65,13 @@ const attr = (id: number, attribute: string): Binding => ({
 });
 
 function open(bindings: Binding[]) {
-  return openEditDialog({ root, i18n: i, registry, store, bindings, onSaved });
+  const showEdits = (edits: AppliedEdit[]) => edits.forEach((edit) => onSaved(edit));
+  return openEditDialog({
+    root,
+    registry,
+    bindings,
+    contextFor: () => ({ i18n: i, store, showEdits }),
+  });
 }
 const q = (part: string) => root.querySelector<HTMLElement>(`[data-part="${part}"]`);
 const qa = (part: string) => [...root.querySelectorAll<HTMLElement>(`[data-part="${part}"]`)];
@@ -137,9 +143,9 @@ test('Save stores the edit, calls onSaved and closes', () => {
     value: '{{count}} Sachen',
     original: '{{count}} Dinge',
   });
-  expect(onSaved).toHaveBeenCalledWith(
-    expect.objectContaining({ key: 'items_other', value: '{{count}} Sachen' }),
-  );
+  expect(onSaved.mock.calls).toEqual([
+    [{ lng: 'de', ns: 'cart', key: 'items_other', value: '{{count}} Sachen' }],
+  ]);
   expect(q('dialog')).toBeNull();
 });
 
@@ -309,4 +315,31 @@ describe('an edit whose source changed', () => {
     q('revert')!.click();
     expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ value: 'Suche' }));
   });
+});
+
+test('a missing key starts with its default text', () => {
+  open([text(entry('nope', { usedLng: 'en', missing: true, defaultValue: 'Hi {{name}}' }))]);
+  expect(value().value).toBe('Hi {{name}}');
+  expect(q('original')!.textContent).toBe('Hi {{name}}');
+  expect(q('original')!.previousElementSibling!.textContent).toBe('Original (default text)');
+  type('Hallo');
+  expect(q('warning')!.textContent).toContain('{{name}}');
+});
+
+test('reverting a new key reports that it has no value any more', () => {
+  store.save({ lng: 'de', ns: 'cart', key: 'neu', value: 'Neu' });
+  open([text(entry('neu'))]);
+  q('revert')!.click();
+  expect(onSaved.mock.calls[0]![0]).toMatchObject({ key: 'neu', value: undefined });
+});
+
+test('a string of an instance the editor does not know is not editable', () => {
+  openEditDialog({
+    root,
+    registry,
+    bindings: [text(entry('search'))],
+    contextFor: () => undefined,
+  });
+  expect(q('value')).toBeNull();
+  expect(q('dialog')!.textContent).toContain('Reload the page');
 });

@@ -10,7 +10,7 @@ export complete JSON files that can be dropped straight into the repository. Key
 nesting and formatting stay exactly as they were, so a diff shows only the changed values.
 
 - One `i18next.use(EditPlugin())` call. Works with React, Vue, plain DOM and other frameworks.
-- Switched on per browser tab with `?i18n-edit`. Normal visitors pay about 1.7 KB gzipped, and
+- Switched on per browser tab with `?i18n-edit`. Normal visitors pay about 2 KB gzipped, and
   the editor itself is only downloaded when it is switched on.
 - Edit the raw template (`Hello {{name}}`, `<1>bold</1>`, `$t(other.key)`), not the rendered
   text, with a warning if placeholders change.
@@ -108,6 +108,31 @@ If the original can't be found at all, the plugin never pretends to have a compl
 - Otherwise the file may be new. It is exported with a note that it holds only the edits. Return
   `null` from `loadSource` for files that don't exist yet to export them without the note.
 
+### Server-rendered pages
+
+The editor marks texts with invisible characters, which don't match the HTML from the server.
+Pass `startWhen` so that it starts only after hydration. In React, for example:
+
+```tsx
+let onHydrated = () => {};
+const hydrated = new Promise<void>((resolve) => (onHydrated = resolve));
+
+i18next.use(EditPlugin({ startWhen: () => hydrated })).init({/* … */});
+
+function App() {
+  useEffect(() => onHydrated(), []); // effects run once the page is hydrated
+  // …
+}
+```
+
+With `<Suspense>`, call it from a component that hydrates last. The app must re-render on
+i18next's `languageChanged` event, as react-i18next does.
+
+### Several i18next instances
+
+Instances on the same page share one toolbar. Edits are kept per language, namespace and key, so
+give an instance its own `storageKey` if it uses the same namespace names as another one.
+
 ## Enabling
 
 | URL                    | Effect                                                                                  |
@@ -129,8 +154,8 @@ Use the `enabled` option to decide in code instead, for example
    also for the other translations of the element. **Revert to original** undoes an edit.
 4. Use the language switch to check other languages.
 5. **Export** lists the changed files. Download one at a time, or **Download all (.zip)**.
-6. While editing, links and buttons with translated text don't react to clicks. Click **Exit**
-   to use the app normally. Your edits are kept.
+6. While editing, links and buttons with translated text don't react to clicks. Other buttons
+   and fields keep working. Click **Exit** to use the app normally. Your edits are kept.
 7. An edit disappears from the list by itself once the app ships with it. If the original text was
    changed in the meantime, the dialog shows the new original so you can keep or revert your edit.
 8. If the toolbar covers something, drag it by the **⋮⋮** grip (or focus the grip and use the
@@ -139,19 +164,23 @@ Use the `enabled` option to decide in code instead, for example
 
 ## Options
 
-| Option       | Default                                                  | Description                                                                           |
-| ------------ | -------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `enabled`    | URL / tab flag                                           | `boolean` or `() => boolean` to force the editor on or off.                           |
-| `queryParam` | `'i18n-edit'`                                            | URL parameter that switches the editor on (`?i18n-edit`) or off (`=0`).               |
-| `loadSource` | —                                                        | `(lng, ns) => Promise<string \| object \| null \| undefined>`: the original file.     |
-| `filePath`   | `'{{lng}}/{{ns}}.json'`                                  | Path of each file inside the exported zip.                                            |
-| `fileName`   | `'{{lng}}-{{ns}}.json'`                                  | Name of a single downloaded file.                                                     |
-| `format`     | detected                                                 | `{ indent, eol, finalNewline }` for files generated without a raw source.             |
-| `sortKeys`   | `false`                                                  | Sort keys alphabetically in exports instead of keeping the source order.              |
-| `storageKey` | `'i18next-edit'`                                         | localStorage prefix for pending edits.                                                |
-| `onEdit`     | —                                                        | Called after each save, for UI that doesn't re-render on i18next's `languageChanged`. |
-| `attributes` | `['title', 'placeholder', 'alt', 'aria-label', 'value']` | Attributes scanned for translations.                                                  |
-| `languages`  | `supportedLngs`                                          | Languages offered in the language switch.                                             |
+| Option       | Default                                                  | Description                                                                                 |
+| ------------ | -------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `enabled`    | URL / tab flag                                           | `boolean` or `() => boolean` to force the editor on or off.                                 |
+| `queryParam` | `'i18n-edit'`                                            | URL parameter that switches the editor on (`?i18n-edit`) or off (`=0`).                     |
+| `loadSource` | —                                                        | `(lng, ns) => Promise<string \| object \| null \| undefined>`: the original file.           |
+| `filePath`   | `'{{lng}}/{{ns}}.json'`                                  | Path of each file inside the exported zip.                                                  |
+| `fileName`   | `'{{lng}}-{{ns}}.json'`                                  | Name of a single downloaded file.                                                           |
+| `format`     | detected                                                 | `{ indent, eol, finalNewline }` for files generated without a raw source.                   |
+| `sortKeys`   | `false`                                                  | Sort keys alphabetically in exports instead of keeping the source order.                    |
+| `storageKey` | `'i18next-edit'`                                         | localStorage prefix for pending edits.                                                      |
+| `onEdit`     | —                                                        | Called for each changed text, for UI that doesn't re-render on `languageChanged`.           |
+| `attributes` | `['title', 'placeholder', 'alt', 'aria-label', 'value']` | Attributes scanned for translations.                                                        |
+| `startWhen`  | —                                                        | Start only once this promise resolves, for [server-rendered pages](#server-rendered-pages). |
+| `languages`  | `supportedLngs`                                          | Languages offered in the language switch.                                                   |
+
+`onEdit` receives `{ lng, ns, key, value }` for texts that were saved, reverted, discarded or
+edited in another tab. `value` is `undefined` when a key that was new is removed again.
 
 ## How it works
 
@@ -186,7 +215,7 @@ attack. This plugin therefore keeps its dependencies to a minimum:
 - Development tools (test runners, build tools, a zip reader used to check the export in tests)
   are dev dependencies. They are never installed into your app.
 
-Neither dependency is involved for normal visitors: everything except about 1.7 KB of core code
+Neither dependency is involved for normal visitors: everything except about 2 KB of core code
 is only downloaded when the editor is switched on. And the plugin only ever processes your own
 translation files, never input from visitors.
 

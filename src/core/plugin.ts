@@ -1,6 +1,7 @@
 import type { i18n, PostProcessorModule, ThirdPartyModule } from 'i18next';
-import type { EditPluginOptions, Registry, ResolvedOptions, StartEditor } from '../types';
+import type { EditPluginOptions, Registry, StartEditor } from '../types';
 import { isEnabled } from './enabled';
+import { editLanguage } from './language';
 import { wrap } from './markers';
 import { createRegistry } from './registry';
 
@@ -19,6 +20,7 @@ interface ResolvedLookup {
 interface TranslateOptions {
   lng?: string;
   ns?: string | string[];
+  defaultValue?: unknown;
   i18nResolved?: ResolvedLookup;
 }
 
@@ -27,43 +29,51 @@ interface Internals {
   registry?: Registry;
 }
 
+/**
+ * The registry shared by all i18next instances on the page, even when each comes with its own
+ * copy of this module: one scanner reads the markers of all of them, so ids must be unique.
+ */
+function pageRegistry(): Registry {
+  const page = globalThis as { [key: symbol]: Registry | undefined };
+  return (page[Symbol.for('i18next-edit-plugin:registry')] ??= createRegistry());
+}
+
 const firstOf = <T>(value: T | readonly T[] | undefined): T | undefined =>
   Array.isArray(value) ? (value as readonly T[])[0] : (value as T | undefined);
 
-function resolveOptions(options: EditPluginOptions): ResolvedOptions {
-  return {
-    queryParam: options.queryParam ?? 'i18n-edit',
-    filePath: options.filePath ?? '{{lng}}/{{ns}}.json',
-    fileName: options.fileName ?? '{{lng}}-{{ns}}.json',
-    sortKeys: options.sortKeys ?? false,
-    storageKey: options.storageKey ?? 'i18next-edit',
-    attributes: options.attributes ?? ['title', 'placeholder', 'alt', 'aria-label', 'value'],
-    loadSource: options.loadSource,
-    onEdit: options.onEdit,
-    languages: options.languages,
-    format: options.format,
-  };
-}
-
 /** Post-processor that records each translation in the registry and wraps it in markers. */
-function createMarkingPostProcessor(instance: i18n, registry: Registry): PostProcessorModule {
+function createMarkingPostProcessor(
+  instance: i18n,
+  registry: Registry,
+  languages: string[] | undefined,
+  isMarking: () => boolean,
+): PostProcessorModule {
   const defaultNamespace = () =>
     String(firstOf(instance.options.defaultNS as string | string[]) ?? 'translation');
 
   return {
     type: 'postProcessor',
-    name: POST_PROCESSOR,
+    // i18next 23 keeps the post-processors of all instances in one list, by name.
+    name: POST_PROCESSOR + (registry.instanceNumber(instance) || ''),
     process(value, key, options) {
-      if (typeof value !== 'string') return value;
+      if (typeof value !== 'string' || !isMarking()) return value;
       const translateOptions = options as TranslateOptions;
       const lookup = translateOptions.i18nResolved;
+      const usedKey = lookup?.exactUsedKey ?? lookup?.usedKey ?? String(firstOf(key));
+      const { defaultValue } = translateOptions;
+      // i18next passes no `lng` for missing keys. `resolvedLanguage` would be the fallback
+      // language while the chosen one has no translations yet.
+      const lng = translateOptions.lng ?? instance.language ?? instance.resolvedLanguage;
       const id = registry.register({
-        key: lookup?.exactUsedKey ?? lookup?.usedKey ?? String(firstOf(key)),
+        i18n: instance,
+        key: usedKey,
         ns: lookup?.usedNS ?? firstOf(translateOptions.ns) ?? defaultNamespace(),
-        lng: translateOptions.lng ?? instance.resolvedLanguage ?? instance.language,
+        lng: editLanguage(instance, lng, languages),
         usedLng: lookup?.usedLng,
         params: lookup?.usedParams ?? {},
         missing: lookup ? lookup.res === undefined : false,
+        defaultValue:
+          typeof defaultValue === 'string' && defaultValue !== usedKey ? defaultValue : undefined,
       });
       return wrap(id, value);
     },
@@ -77,7 +87,7 @@ function enablePostProcessor(instance: i18n, postProcessor: PostProcessorModule)
     ...(existingPostProcessors === false || existingPostProcessors === undefined
       ? []
       : ([] as string[]).concat(existingPostProcessors)),
-    POST_PROCESSOR,
+    postProcessor.name,
   ];
   instance.options.postProcessPassResolved = true;
 }
@@ -98,21 +108,30 @@ export function EditPlugin(
   options: EditPluginOptions = {},
   internals: Internals = {},
 ): ThirdPartyModule {
-  const resolvedOptions = resolveOptions(options);
   const loadEditor = internals.loadEditor ?? (() => import('../editor/index'));
 
   return {
     type: '3rdParty',
     init(instance: i18n) {
       if (typeof document === 'undefined') return;
-      if (!isEnabled(options.enabled, resolvedOptions.queryParam)) return;
+      if (!isEnabled(options.enabled, options.queryParam ?? 'i18n-edit')) return;
 
-      const registry = internals.registry ?? createRegistry();
-      enablePostProcessor(instance, createMarkingPostProcessor(instance, registry));
+      const registry = internals.registry ?? pageRegistry();
+      let marking = !options.startWhen;
+      enablePostProcessor(
+        instance,
+        createMarkingPostProcessor(instance, registry, options.languages, () => marking),
+      );
 
       whenDomReady(() => {
-        loadEditor()
-          .then((editor) => editor.startEditor(instance, registry, resolvedOptions))
+        Promise.all([loadEditor(), options.startWhen?.()])
+          .then(([editor]) => {
+            editor.startEditor(instance, registry, options);
+            if (marking) return;
+            marking = true;
+            // Everything on the page was rendered without markers.
+            if (instance.isInitialized) instance.emit('languageChanged', instance.language);
+          })
           .catch((error: unknown) =>
             console.error('[i18next-edit-plugin] editor failed to load', error),
           );

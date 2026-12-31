@@ -203,3 +203,57 @@ test('an element detached and re-attached keeps its attribute bindings', async (
   await flush();
   expect(sc.hasBindingWithin(link)).toBe(true);
 });
+
+describe('current value of form fields', () => {
+  test('an input whose value property was set directly (as React does) is stripped', async () => {
+    const sc = scan();
+    const input = document.createElement('input');
+    input.value = m(1, 'Vorgabe');
+    input.setAttribute('value', m(1, 'Vorgabe'));
+    document.body.append(input);
+    await flush();
+    expect(input.value).toBe('Vorgabe');
+    expect(sc.bindingsFor(input)).toMatchObject([{ id: 1, attribute: 'value' }]);
+  });
+
+  test('an updated input is stripped again', async () => {
+    document.body.innerHTML = '<input id="i" value="x">';
+    scan();
+    const input = $('#i') as HTMLInputElement;
+    input.value = m(2, 'Neu');
+    input.setAttribute('value', m(2, 'Neu'));
+    await flush();
+    expect(input.value).toBe('Neu');
+  });
+
+  test('a textarea is stripped', async () => {
+    scan();
+    const textarea = document.createElement('textarea');
+    textarea.textContent = m(3, 'Text');
+    textarea.value = m(3, 'Text');
+    document.body.append(textarea);
+    await flush();
+    expect(textarea.value).toBe('Text');
+  });
+
+  test('text typed by the user is left alone', async () => {
+    document.body.innerHTML = `<input id="i" value="${m(4, 'Alt')}">`;
+    scan();
+    const input = $('#i') as HTMLInputElement;
+    input.value = 'getippt';
+    input.setAttribute('value', m(4, 'Alt'));
+    await flush();
+    expect(input.value).toBe('getippt');
+  });
+});
+
+test('addAttributes scans further attributes, now and later', async () => {
+  document.body.innerHTML = `<p id="p" data-tip="${m(1, 'Tipp')}"></p>`;
+  const sc = scan();
+  sc.addAttributes(['data-tip']);
+  expect($('#p').getAttribute('data-tip')).toBe('Tipp');
+  $('#p').setAttribute('data-tip', m(2, 'Neu'));
+  $('#p').setAttribute('title', m(3, 'Titel'));
+  await flush();
+  expect(sc.bindingsFor($('#p')).map((b) => b.id)).toEqual([2, 3]);
+});

@@ -15,6 +15,8 @@ export interface Scanner {
   hasBindingWithin(element: Element): boolean;
   allBindings(): Binding[];
   subscribe(listener: () => void): () => void;
+  /** Scans further attributes, on the current page and from now on. */
+  addAttributes(names: string[]): void;
   disconnect(): void;
 }
 
@@ -43,6 +45,17 @@ function documentOrder(a: Node, b: Node): number {
 }
 
 const isTitleText = (node: Text) => node.parentElement?.tagName === 'TITLE';
+
+/**
+ * Strips a form field's current value. It is separate from the `value` attribute (and a
+ * textarea's text) once a script such as React has set it.
+ */
+function stripFieldValue(element: Element | null): void {
+  const isField = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement;
+  if (!isField || !hasMarkers(element.value)) return;
+  const stripped = strip(element.value);
+  if (stripped !== element.value) element.value = stripped;
+}
 
 /**
  * Finds the marked translations on the page, remembers which element shows
@@ -136,6 +149,7 @@ export function createScanner(
     for (const { node, value } of toStrip) {
       strippedText.set(node, value);
       node.nodeValue = value;
+      stripFieldValue(node.parentElement);
     }
     return changed || toStrip.length > 0;
   };
@@ -157,11 +171,13 @@ export function createScanner(
     strippedValues.set(name, stripped);
     strippedAttributes.set(element, strippedValues);
     element.setAttribute(name, stripped);
+    stripFieldValue(element);
     return true;
   };
 
   const processElementAttributes = (element: Element): boolean => {
     if (ignore(element)) return false;
+    stripFieldValue(element);
     let changed = false;
     for (const attribute of Array.from(element.attributes)) {
       if (scannedAttributes.has(attribute.name.toLowerCase()) && hasMarkers(attribute.value)) {
@@ -258,13 +274,15 @@ export function createScanner(
 
   scanDocument();
   const observer = new MutationObserver(onMutations);
-  observer.observe(root, {
-    childList: true,
-    subtree: true,
-    characterData: true,
-    attributes: true,
-    attributeFilter: attributes,
-  });
+  const observe = () =>
+    observer.observe(root, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: [...scannedAttributes],
+    });
+  observe();
 
   const isLiveBound = (element: Element) =>
     element.isConnected && (bindingsByElement.get(element)?.length ?? 0) > 0;
@@ -297,6 +315,15 @@ export function createScanner(
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+    addAttributes(names) {
+      const added = names.map((name) => name.toLowerCase());
+      if (added.every((name) => scannedAttributes.has(name))) return;
+      added.forEach((name) => scannedAttributes.add(name));
+      onMutations(observer.takeRecords());
+      observer.disconnect();
+      scanDocument();
+      observe();
     },
     disconnect() {
       observer.disconnect();
