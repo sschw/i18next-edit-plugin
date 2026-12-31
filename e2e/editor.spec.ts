@@ -217,6 +217,31 @@ for (const app of APPS) {
       await expect(ui(page, 'outline')).toBeHidden();
     });
 
+    test('Escape asks once before discarding typed text', async ({ page }) => {
+      await open(page, app);
+      await enterEditMode(page);
+      await page.locator('#checkout').dblclick();
+      await ui(page, 'value').fill('Entwurf');
+      await ui(page, 'pick').nth(1).click();
+      await ui(page, 'pick').nth(0).click();
+      await expect(ui(page, 'value')).toHaveValue('Entwurf');
+
+      const questions: string[] = [];
+      let accept = false;
+      page.on('dialog', (d) => {
+        questions.push(d.message());
+        return accept ? d.accept() : d.dismiss();
+      });
+      await page.keyboard.press('Escape');
+      await expect(ui(page, 'value')).toHaveValue('Entwurf');
+      expect(questions).toEqual(['Discard your unsaved changes?']);
+      accept = true;
+      await page.keyboard.press('Escape');
+      await expect(ui(page, 'dialog')).toHaveCount(0);
+      expect(questions).toHaveLength(2);
+      await expect(page.locator('#checkout')).toHaveText('Zur Kasse');
+    });
+
     test('discard all edits restores the page', async ({ page }) => {
       await open(page, app);
       await enterEditMode(page);

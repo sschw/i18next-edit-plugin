@@ -388,3 +388,19 @@ test('the toolbar is painted above the hover outline', () => {
     Number(new RegExp(`\\n${selector} \\{[^}]*z-index: (\\d+)`).exec(css)?.[1]);
   expect(zIndex('\\.toolbar')).toBeGreaterThan(zIndex('\\.outline'));
 });
+
+test('an export that holds only the edited keys says so', async () => {
+  files['de/cart'] = 'not json';
+  setup();
+  store.save({ lng: 'de', ns: 'cart', key: 'neu', value: 'Neu' });
+  click('toggle');
+  click('export');
+  click('download');
+  await vi.waitFor(() =>
+    expect(part('edits-only')?.textContent).toBe(
+      'The original file was not found. This file has only your edits: do not replace an existing file with it.',
+    ),
+  );
+  expect(downloadText).toHaveBeenCalled();
+  delete files['de/cart'];
+});

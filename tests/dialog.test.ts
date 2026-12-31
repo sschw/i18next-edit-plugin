@@ -31,7 +31,19 @@ beforeEach(async () => {
   ({ root, host } = createShadowRoot(document));
   onSaved = vi.fn<(edit: EditRecord) => void>();
 });
-afterEach(() => host.remove());
+afterEach(() => {
+  host.remove();
+  vi.unstubAllGlobals();
+});
+
+/** Answers the "discard unsaved changes?" question. */
+function answerConfirm(answer: boolean) {
+  const confirm = vi.fn(() => answer);
+  vi.stubGlobal('confirm', confirm);
+  return confirm;
+}
+const press = (key: string, init: KeyboardEventInit = {}) =>
+  value().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...init }));
 
 const entry = (key: string, extra: Partial<Parameters<Registry['register']>[0]> = {}) =>
   registry.register({
@@ -138,6 +150,7 @@ test('Save passes fallbackLng when shown from fallback', () => {
 });
 
 test('Ctrl/Cmd+Enter saves; Esc cancels without saving', () => {
+  answerConfirm(true);
   open([text(entry('search'))]);
   type('Finden');
   value().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -158,6 +171,7 @@ test('Ctrl/Cmd+Enter saves; Esc cancels without saving', () => {
 });
 
 test('Cancel closes without saving', () => {
+  answerConfirm(true);
   open([text(entry('search'))]);
   type('x');
   q('cancel')!.click();
@@ -191,4 +205,103 @@ test('expired registry entry shows a message instead of fields', () => {
   open([text(424242)]);
   expect(q('dialog')!.textContent).toContain('Reload the page');
   expect(q('value')).toBeNull();
+});
+
+describe('unsaved text', () => {
+  const twoEntries = () => [text(entry('items_one')), attr(entry('search'), 'title')];
+
+  test('is kept when switching between translations', () => {
+    open(twoEntries());
+    type('ein Entwurf');
+    qa('pick')[1]!.click();
+    qa('pick')[0]!.click();
+    expect(value().value).toBe('ein Entwurf');
+  });
+
+  test('is marked in the picker', () => {
+    open(twoEntries());
+    type('ein Entwurf');
+    qa('pick')[1]!.click();
+    expect(qa('pick').map((b) => b.textContent)).toEqual(['Text (edited)', 'title']);
+  });
+
+  test('of every translation is saved by Save', () => {
+    open(twoEntries());
+    type('eins');
+    qa('pick')[1]!.click();
+    type('zwei');
+    q('save')!.click();
+    expect(store.get('de', 'cart', 'items_one')?.value).toBe('eins');
+    expect(store.get('de', 'cart', 'search')?.value).toBe('zwei');
+    expect(onSaved).toHaveBeenCalledTimes(2);
+  });
+
+  test('Save leaves a translation alone that was only looked at', () => {
+    open([text(entry('search')), attr(entry('only', { usedLng: 'en' }), 'title')]);
+    type('Finden');
+    qa('pick')[1]!.click();
+    q('save')!.click();
+    expect(store.list().map((r) => r.key)).toEqual(['search']);
+  });
+
+  test.each(['Escape', 'Cancel'])('%s asks first and keeps the dialog when declined', (how) => {
+    const confirm = answerConfirm(false);
+    open([text(entry('search'))]);
+    type('Finden');
+    if (how === 'Escape') press('Escape');
+    else q('cancel')!.click();
+    expect(confirm).toHaveBeenCalledWith('Discard your unsaved changes?');
+    expect(value().value).toBe('Finden');
+  });
+
+  test('closing without changes does not ask', () => {
+    const confirm = answerConfirm(false);
+    open([text(entry('search'))]);
+    press('Escape');
+    expect(confirm).not.toHaveBeenCalled();
+    expect(q('dialog')).toBeNull();
+  });
+
+  test('Escape that cancels an IME composition is ignored', () => {
+    const confirm = answerConfirm(true);
+    open([text(entry('search'))]);
+    type('Finden');
+    press('Escape', { isComposing: true });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(q('dialog')).not.toBeNull();
+  });
+
+  test('of another translation survives a revert', () => {
+    store.save({ lng: 'de', ns: 'cart', key: 'search', value: 'Finden' });
+    open(twoEntries());
+    type('ein Entwurf');
+    qa('pick')[1]!.click();
+    q('revert')!.click();
+    expect(store.get('de', 'cart', 'search')).toBeUndefined();
+    expect(value().value).toBe('Suche');
+    qa('pick')[0]!.click();
+    expect(value().value).toBe('ein Entwurf');
+  });
+});
+
+describe('an edit whose source changed', () => {
+  beforeEach(() => {
+    const record = { lng: 'de', ns: 'cart', key: 'search', value: 'Mine', original: 'OLD' };
+    const storage = fakeStorage({ 'k:edits': JSON.stringify([{ ...record, updatedAt: 1 }]) });
+    store = createEditStore(i, 'k', storage);
+    open([text(entry('search'))]);
+  });
+
+  test('says so and shows the current source text', () => {
+    expect(q('stale')!.textContent).toBe(
+      'The original text has changed since this edit. Save to keep your translation, or revert to use the new original.',
+    );
+    expect(q('original')!.textContent).toBe('Suche');
+    expect(value().value).toBe('Mine');
+  });
+
+  test('Revert reports the current source text', () => {
+    q('revert')!.click();
+    expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ value: 'Suche' }));
+  });
 });

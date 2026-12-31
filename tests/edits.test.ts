@@ -296,8 +296,8 @@ describe('storage failures and cross-tab sync', () => {
           lng: 'de',
           ns: 'common',
           key: 'a',
-          value: 'A',
-          original: 'OLD',
+          value: 'A edited',
+          original: 'A',
           updatedAt: 1,
           stale: true,
         },
@@ -308,5 +308,143 @@ describe('storage failures and cross-tab sync', () => {
     s.save({ lng: 'de', ns: 'common', key: 'b', value: 'B2' });
     expect(s.get('de', 'common', 'a')?.stale).toBe(false);
     s.dispose();
+  });
+});
+
+const persisted = (...records: Record<string, unknown>[]) =>
+  mem.setItem('k:edits', JSON.stringify(records.map((r) => ({ updatedAt: 1, ...r }))));
+
+describe('edits that have landed in the source', () => {
+  // Each test uses its own value: values written earlier on the page never count as landed.
+  async function withSource(a: string) {
+    const t = i18next.createInstance();
+    await t.init({ lng: 'de', ns: ['common'], resources: { de: { common: { a } } } });
+    return t;
+  }
+
+  test('are dropped on start and from storage', async () => {
+    persisted({ lng: 'de', ns: 'common', key: 'a', value: 'Landed 1', original: 'OLD' });
+    const s = createEditStore(await withSource('Landed 1'), 'k', mem);
+    expect(s.list()).toEqual([]);
+    expect(stored()).toEqual([]);
+  });
+
+  test('do not override a later change of the source', async () => {
+    persisted({ lng: 'de', ns: 'common', key: 'a', value: 'Landed 2', original: 'OLD' });
+    createEditStore(await withSource('Landed 2'), 'k', mem).dispose();
+    const later = await withSource('Changed by a developer');
+    createEditStore(later, 'k', mem);
+    expect(later.getResource('de', 'common', 'a')).toBe('Changed by a developer');
+  });
+
+  test('are dropped when their bundle loads later', () => {
+    persisted({ lng: 'fr', ns: 'common', key: 'a', value: 'Landed 3', original: 'OLD' });
+    const s = createEditStore(i, 'k', mem);
+    expect(s.list()).toHaveLength(1);
+    i.addResourceBundle('fr', 'common', { a: 'Landed 3' });
+    expect(s.list()).toEqual([]);
+    expect(stored()).toEqual([]);
+  });
+
+  test('an edit this page applied itself is kept when i18next reports the bundle as loaded', () => {
+    persisted({ lng: 'fr', ns: 'common', key: 'a', value: 'Pending 1', original: 'x' });
+    const s = createEditStore(i, 'k', mem);
+    i.addResourceBundle('fr', 'common', { a: 'x' });
+    i.emit('loaded', { fr: { common: true } });
+    expect(s.get('fr', 'common', 'a')?.value).toBe('Pending 1');
+  });
+
+  test('an edit written into a resource object shared with a second instance is kept', async () => {
+    const resources = { de: { common: { a: 'x' } } };
+    const instance = async () => {
+      const t = i18next.createInstance();
+      await t.init({ lng: 'de', ns: ['common'], resources });
+      return t;
+    };
+    createEditStore(await instance(), 'k', mem).save({
+      lng: 'de',
+      ns: 'common',
+      key: 'a',
+      value: 'Pending 2',
+    });
+    const second = createEditStore(await instance(), 'k', mem);
+    expect(second.get('de', 'common', 'a')?.value).toBe('Pending 2');
+  });
+});
+
+describe('edits whose source changed', () => {
+  beforeEach(() =>
+    persisted({ lng: 'de', ns: 'common', key: 'a', value: 'Mine', original: 'OLD' }),
+  );
+
+  test('expose the current source text', () => {
+    expect(createEditStore(i, 'k', mem).get('de', 'common', 'a')).toMatchObject({
+      stale: true,
+      source: 'A',
+    });
+  });
+
+  test('derived fields are not stored', () => {
+    const s = createEditStore(i, 'k', mem);
+    s.save({ lng: 'de', ns: 'common', key: 'n.b', value: 'B2' });
+    expect(stored().find((r) => r.key === 'a')).toEqual({
+      lng: 'de',
+      ns: 'common',
+      key: 'a',
+      value: 'Mine',
+      original: 'OLD',
+      updatedAt: 1,
+    });
+  });
+
+  test('revert restores the current source text, not the outdated original', () => {
+    const s = createEditStore(i, 'k', mem);
+    s.revert('de', 'common', 'a');
+    expect(i.getResource('de', 'common', 'a')).toBe('A');
+  });
+
+  test('discardAll restores the current source text', () => {
+    createEditStore(i, 'k', mem).discardAll();
+    expect(i.getResource('de', 'common', 'a')).toBe('A');
+  });
+
+  test('revert removes a key that no longer exists in the source', () => {
+    persisted({ lng: 'de', ns: 'common', key: 'gone', value: 'Mine', original: 'OLD' });
+    const s = createEditStore(i, 'k', mem);
+    expect(s.get('de', 'common', 'gone')?.stale).toBe(true);
+    s.revert('de', 'common', 'gone');
+    expect(i.getResource('de', 'common', 'gone')).toBeUndefined();
+  });
+
+  test('saving again accepts the current source as the new original', () => {
+    const s = createEditStore(i, 'k', mem);
+    s.save({ lng: 'de', ns: 'common', key: 'a', value: 'Mine 2' });
+    expect(s.get('de', 'common', 'a')).toMatchObject({ original: 'A', stale: false });
+    expect(stored()[0]).toMatchObject({ value: 'Mine 2', original: 'A' });
+  });
+
+  test('stay stale when i18next emits "added" and then "loaded"', () => {
+    persisted({ lng: 'fr', ns: 'common', key: 'a', value: 'Mine fr', original: 'OLD' });
+    const s = createEditStore(i, 'k', mem);
+    i.addResourceBundle('fr', 'common', { a: 'New' });
+    i.emit('loaded', { fr: { common: true } });
+    expect(s.get('fr', 'common', 'a')).toMatchObject({ stale: true, source: 'New' });
+  });
+});
+
+describe('hasOnlyEdits', () => {
+  test('is true for a bundle that exists only because of an edit, until the real one loads', () => {
+    const s = createEditStore(i, 'k', mem);
+    s.save({ lng: 'fr', ns: 'common', key: 'a', value: 'Un' });
+    expect(i.hasResourceBundle('fr', 'common')).toBe(true);
+    expect(s.hasOnlyEdits('fr', 'common')).toBe(true);
+    i.addResourceBundle('fr', 'common', { a: 'x', b: 'y' });
+    expect(s.hasOnlyEdits('fr', 'common')).toBe(false);
+  });
+
+  test('is false for a bundle the app loaded', () => {
+    const s = createEditStore(i, 'k', mem);
+    s.save({ lng: 'de', ns: 'common', key: 'a', value: 'AA' });
+    expect(s.hasOnlyEdits('de', 'common')).toBe(false);
   });
 });

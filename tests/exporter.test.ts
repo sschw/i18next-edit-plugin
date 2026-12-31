@@ -1,4 +1,4 @@
-import i18next, { type i18n } from 'i18next';
+import i18next, { type BackendModule, type i18n } from 'i18next';
 import { createEditStore, type EditStore } from '../src/editor/edits';
 import { buildFile, listChangedFiles } from '../src/editor/exporter';
 import { fillTemplate } from '../src/editor/template';
@@ -181,4 +181,59 @@ test('a source starting with a byte-order mark is used and the mark is kept', as
   const f = await buildFile(i, store, 'de', 'common', opts({ loadSource: async () => raw }));
   expect(f.approximate).toBe(false);
   expect(f.content).toBe('\uFEFF{\n  "a": "eins"\n}\n');
+});
+
+describe('a namespace this tab has not loaded', () => {
+  const cart = { x: 'X', y: 'Y', z: 'Z' };
+  type Read = (lng: string, ns: string, done: (error: unknown, data: unknown) => void) => void;
+
+  /** An app with a backend that has no `loadPath`, like i18next-resources-to-backend. */
+  async function lazyApp(read: Read, edit: Record<string, unknown>) {
+    const j = i18next.createInstance();
+    await j
+      .use({ type: 'backend', init() {}, read } as unknown as BackendModule)
+      .init({ lng: 'de', fallbackLng: false, ns: ['common'], defaultNS: 'common' });
+    const record = { lng: 'de', ns: 'cart', key: 'x', value: 'X neu', updatedAt: 1, ...edit };
+    const s = createEditStore(j, 'k', fakeStorage({ 'k:edits': JSON.stringify([record]) }));
+    return { j, s };
+  }
+  const working: Read = (_lng, ns, done) => done(null, ns === 'cart' ? { ...cart } : { a: '1' });
+  const failing: Read = (_lng, ns, done) =>
+    ns === 'cart' ? done(new Error('offline'), null) : done(null, { a: '1' });
+
+  test('is loaded first, so the export keeps every key', async () => {
+    const { j, s } = await lazyApp(working, { original: 'X' });
+    const f = await buildFile(j, s, 'de', 'cart', opts());
+    expect(JSON.parse(f.content)).toEqual({ x: 'X neu', y: 'Y', z: 'Z' });
+    expect(f.editsOnly).toBe(false);
+  });
+
+  test('is loaded even when a saved edit already created a partial bundle', async () => {
+    const { j, s } = await lazyApp(working, { original: 'X' });
+    s.save({ lng: 'de', ns: 'cart', key: 'fresh', value: 'Neu' });
+    const f = await buildFile(j, s, 'de', 'cart', opts());
+    expect(JSON.parse(f.content)).toEqual({ x: 'X neu', y: 'Y', z: 'Z', fresh: 'Neu' });
+  });
+
+  test('is not exported when it cannot be loaded but is known to have had content', async () => {
+    const { j, s } = await lazyApp(failing, { original: 'X' });
+    await expect(buildFile(j, s, 'de', 'cart', opts())).rejects.toThrow(
+      'The original file de/cart.json could not be loaded',
+    );
+    // Applying the edit after the failed load must not make a second attempt look complete.
+    await expect(buildFile(j, s, 'de', 'cart', opts())).rejects.toThrow('could not be loaded');
+  });
+
+  test('is exported as edits-only when it may be a new file', async () => {
+    const { j, s } = await lazyApp(failing, {});
+    const f = await buildFile(j, s, 'de', 'cart', opts());
+    expect(JSON.parse(f.content)).toEqual({ x: 'X neu' });
+    expect(f.editsOnly).toBe(true);
+  });
+
+  test('is not flagged when loadSource confirms that the file is new', async () => {
+    const { j, s } = await lazyApp(failing, {});
+    const f = await buildFile(j, s, 'de', 'cart', opts({ loadSource: async () => null }));
+    expect(f.editsOnly).toBe(false);
+  });
 });

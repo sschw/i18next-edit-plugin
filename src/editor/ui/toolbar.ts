@@ -69,9 +69,8 @@ export function createToolbar(ctx: {
   let editMode = attempt(() => session?.getItem(MODE_KEY)) === 'edit';
   let menuOpen = false;
   let exportError = '';
-  /** Per file: whether its last export was rebuilt from memory, and which keys it skipped. */
-  const approximateFiles = new Set<string>();
-  const skippedKeysByFile = new Map<string, string[]>();
+  /** The last export of each file, for the notes below it. */
+  const builtFiles = new Map<string, BuiltFile>();
   const listeners = new Set<(on: boolean) => void>();
 
   const container = el('div', { part: 'toolbar', className: 'toolbar' });
@@ -85,11 +84,7 @@ export function createToolbar(ctx: {
   /** Builds a file and remembers what the Export menu should say about it. */
   const buildAndRecord = async (lng: string, ns: string): Promise<BuiltFile> => {
     const file = await buildFile(instance, store, lng, ns, options);
-    const id = bundleId(lng, ns);
-    if (file.approximate) approximateFiles.add(id);
-    else approximateFiles.delete(id);
-    if (file.skipped.length) skippedKeysByFile.set(id, file.skipped);
-    else skippedKeysByFile.delete(id);
+    builtFiles.set(bundleId(lng, ns), file);
     return file;
   };
 
@@ -130,17 +125,23 @@ export function createToolbar(ctx: {
   const note = (part: string, text: string) => el('span', { part, className: 'note', text });
 
   const renderFileRow = (file: ChangedFile): HTMLElement => {
-    const id = bundleId(file.lng, file.ns);
+    const built = builtFiles.get(bundleId(file.lng, file.ns));
     const label = `${fillTemplate(options.filePath, file.lng, file.ns)} — ${plural(file.changes, 'change')}`;
-    const skipped = skippedKeysByFile.get(id);
     return el(
       'div',
       { part: 'file-row', className: 'row' },
       el('span', { text: label }),
       button('Download', 'download', { onClick: () => downloadFile(file) }),
       file.stale > 0 && note('stale', 'Source changed since this edit'),
-      skipped && note('skipped', `Not included (could not be written): ${skipped.join(', ')}`),
-      approximateFiles.has(id) &&
+      built?.editsOnly &&
+        note(
+          'edits-only',
+          'The original file was not found. This file has only your edits: do not replace an existing file with it.',
+        ),
+      built !== undefined &&
+        built.skipped.length > 0 &&
+        note('skipped', `Not included (could not be written): ${built.skipped.join(', ')}`),
+      built?.approximate &&
         note(
           'approx-notice',
           'Rebuilt from loaded translations – order of number-like keys may differ.',

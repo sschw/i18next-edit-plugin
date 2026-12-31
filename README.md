@@ -98,8 +98,15 @@ exist yet, or `undefined` to let the plugin find the file another way.
 With a backend that has a `loadPath` (for example `i18next-http-backend`), the plugin fetches
 the original file from that path itself. Nothing to configure.
 
-If neither source is available, the export is rebuilt from the translations loaded in memory.
-The Export menu then notes that the order of number-like keys may differ.
+If neither source is available, the export is rebuilt from the translations loaded in memory
+(loading the namespace through your backend first if the current page doesn't use it). The Export
+menu then notes that the order of number-like keys may differ.
+
+If the original can't be found at all, the plugin never pretends to have a complete file:
+
+- When an edit shows that the file had content before, the export stops with an error.
+- Otherwise the file may be new. It is exported with a note that it holds only the edits. Return
+  `null` from `loadSource` for files that don't exist yet to export them without the note.
 
 ## Enabling
 
@@ -117,12 +124,15 @@ Use the `enabled` option to decide in code instead, for example
    **Alt+E**.
 2. Double-click any text to edit it. If an element has more than one translation (for example
    a button with a tooltip), pick the one you want at the top of the dialog.
-3. **Save** shows the change on the page right away. **Revert to original** undoes it.
+3. **Save** shows the change on the page right away. It saves everything you typed in the dialog,
+   also for the other translations of the element. **Revert to original** undoes an edit.
 4. Use the language switch to check other languages.
 5. **Export** lists the changed files. Download one at a time, or **Download all (.zip)**.
 6. While editing, links and buttons with translated text don't react to clicks. Click **Exit**
    to use the app normally. Your edits are kept.
-7. If the toolbar covers something, drag it by the **⋮⋮** grip (or focus the grip and use the
+7. An edit disappears from the list by itself once the app ships with it. If the original text was
+   changed in the meantime, the dialog shows the new original so you can keep or revert your edit.
+8. If the toolbar covers something, drag it by the **⋮⋮** grip (or focus the grip and use the
    arrow keys). It remembers where you put it; double-click the grip to put it back in the
    corner.
 

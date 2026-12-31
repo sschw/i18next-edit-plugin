@@ -10,22 +10,36 @@ export interface EditRecord {
   original: string | undefined;
   fallbackLng?: string;
   updatedAt: number;
+  /** The source changed since this edit. Derived from the loaded source, never stored. */
   stale?: boolean;
+  /** The source's current text while `stale` (`undefined`: the key was removed). Never stored. */
+  source?: string;
 }
 
 export interface EditStore {
   list(): EditRecord[];
   get(lng: string, ns: string, key: string): EditRecord | undefined;
-  save(e: Omit<EditRecord, 'updatedAt' | 'stale' | 'original'> & { original?: string }): EditRecord;
+  save(
+    e: Omit<EditRecord, 'updatedAt' | 'stale' | 'source' | 'original'> & { original?: string },
+  ): EditRecord;
   revert(lng: string, ns: string, key: string): void;
   discardAll(): void;
   changeCount(): number;
+  /** The bundle in i18next was created by edits alone; the app never loaded the real file. */
+  hasOnlyEdits(lng: string, ns: string): boolean;
   readonly persistent: boolean;
   subscribe(fn: () => void): () => void;
   dispose(): void;
 }
 
 type Records = Map<string, EditRecord>;
+
+/**
+ * The edit last written into i18next per key, for the whole page: i18next can hold on to the
+ * app's own resource objects, so a second instance or a reload may read our edit back as if
+ * it came from the source.
+ */
+const writtenValues = new Map<string, string>();
 
 const recordId = (lng: string, ns: string, key: string) => `${lng}\u0000${ns}\u0000${key}`;
 
@@ -46,8 +60,8 @@ function isStale(record: EditRecord, current: string | undefined): boolean {
   return current !== record.value && current !== record.original;
 }
 
-/** `stale` is derived per tab from the loaded source, so it is never stored. */
-function withoutStale({ stale: _stale, ...record }: EditRecord): EditRecord {
+/** Drops the fields derived per tab from the loaded source, which are never stored. */
+function withoutDerived({ stale: _stale, source: _source, ...record }: EditRecord): EditRecord {
   return record;
 }
 
@@ -113,6 +127,10 @@ export function createEditStore(
   const unsavedRemovals = new Set<string>();
   /** True while this store writes to i18next, so its own `added` events are ignored. */
   let isWritingToI18next = false;
+  /** Source text of each edited key as loaded in this tab, before the edit was applied. */
+  const sourceValues = new Map<string, string | undefined>();
+  /** Bundles that exist in i18next only because an edit was written into them. */
+  const editsOnlyBundles = new Set<string>();
 
   const notify = () => listeners.forEach((listener) => listener());
 
@@ -125,8 +143,29 @@ export function createEditStore(
     }
   };
 
-  const applyValue = (record: EditRecord, value: string) =>
-    writeToI18next(() => instance.addResource(record.lng, record.ns, record.key, value));
+  const applyEdit = ({ lng, ns, key, value }: EditRecord) => {
+    if (!instance.hasResourceBundle(lng, ns)) editsOnlyBundles.add(bundleId(lng, ns));
+    writtenValues.set(recordId(lng, ns, key), value);
+    writeToI18next(() => instance.addResource(lng, ns, key, value));
+  };
+
+  const hasOnlyEdits = (lng: string, ns: string) =>
+    instance.hasResourceBundle(lng, ns) && editsOnlyBundles.has(bundleId(lng, ns));
+
+  /** Whether i18next holds the real source, so its values can be compared with edits. */
+  const isSourceLoaded = (lng: string, ns: string) =>
+    instance.hasResourceBundle(lng, ns) && !hasOnlyEdits(lng, ns);
+
+  /** Sets the derived fields from the source text this tab has seen. */
+  const updateStale = (record: EditRecord) => {
+    const id = recordId(record.lng, record.ns, record.key);
+    delete record.stale;
+    delete record.source;
+    if (!sourceValues.has(id)) return;
+    const source = sourceValues.get(id);
+    record.stale = isStale(record, source);
+    if (record.stale) record.source = source;
+  };
 
   const readStored = (): Records | undefined => {
     if (!storage) return undefined;
@@ -137,7 +176,10 @@ export function createEditStore(
       if (Array.isArray(parsed)) {
         for (const candidate of parsed) {
           if (!isRecord(candidate)) continue;
-          stored.set(recordId(candidate.lng, candidate.ns, candidate.key), withoutStale(candidate));
+          stored.set(
+            recordId(candidate.lng, candidate.ns, candidate.key),
+            withoutDerived(candidate),
+          );
         }
       }
       return stored;
@@ -146,16 +188,20 @@ export function createEditStore(
     }
   };
 
-  /** Puts the original value back into i18next. */
+  /** Puts the source's value back into i18next: the current one if this tab has seen it. */
   const restoreOriginal = (record: EditRecord) => {
+    const id = recordId(record.lng, record.ns, record.key);
+    const original = sourceValues.has(id) ? sourceValues.get(id) : record.original;
+    sourceValues.delete(id);
     // An edit for a bundle this tab never loaded was never applied here; writing the
     // original would create a partial bundle and stop i18next from loading the real one.
     if (!instance.hasResourceBundle(record.lng, record.ns)) return;
+    writtenValues.delete(id);
     writeToI18next(() => {
-      if (record.original === undefined) {
+      if (original === undefined) {
         deleteResource(instance, record.lng, record.ns, record.key);
       } else {
-        instance.addResource(record.lng, record.ns, record.key, record.original);
+        instance.addResource(record.lng, record.ns, record.key, original);
       }
     });
   };
@@ -171,18 +217,16 @@ export function createEditStore(
     }
     for (const [key, incoming] of next) {
       const current = records.get(key);
-      if (current) {
-        if (current.stale !== undefined) incoming.stale = current.stale;
-        else delete incoming.stale;
+      const { lng, ns } = incoming;
+      if (!current && isSourceLoaded(lng, ns)) {
+        sourceValues.set(key, stringResource(instance, lng, ns, incoming.key));
       }
-      if (current && current.value === incoming.value) continue;
-      if (instance.hasResourceBundle(incoming.lng, incoming.ns)) {
-        if (!current) {
-          const loaded = stringResource(instance, incoming.lng, incoming.ns, incoming.key);
-          incoming.stale = isStale(incoming, loaded);
-        }
-        applyValue(incoming, incoming.value);
+      updateStale(incoming);
+      if (current && current.value === incoming.value) {
+        if (Boolean(current.stale) !== Boolean(incoming.stale)) changed = true;
+        continue;
       }
+      if (instance.hasResourceBundle(lng, ns)) applyEdit(incoming);
       changed = true;
     }
     records = next;
@@ -216,7 +260,7 @@ export function createEditStore(
     }
     const next = storedWithLocalChanges();
     try {
-      storage.setItem(itemKey, JSON.stringify([...next.values()].map(withoutStale)));
+      storage.setItem(itemKey, JSON.stringify([...next.values()].map(withoutDerived)));
     } catch {
       // Keep the pending changes and retry them on the next write.
       persistent = false;
@@ -227,18 +271,37 @@ export function createEditStore(
     replaceRecords(next);
   };
 
-  /** Applies stored edits for one loaded bundle, flagging edits whose source changed. */
+  /**
+   * Applies stored edits for one loaded bundle. Edits whose source changed are flagged; edits
+   * the source already contains are finished and dropped, so they can't override later changes.
+   */
   const applyBundle = (lng: string, ns: string): boolean => {
     let changed = false;
-    for (const record of records.values()) {
+    let hasLanded = false;
+    const sourceLoaded = isSourceLoaded(lng, ns);
+    for (const [id, record] of records) {
       if (record.lng !== lng || record.ns !== ns) continue;
       const loaded = stringResource(instance, lng, ns, record.key);
-      const stale = isStale(record, loaded);
-      if (stale !== Boolean(record.stale)) changed = true;
-      record.stale = stale;
-      if (loaded !== record.value) applyValue(record, record.value);
+      if (loaded === record.value) {
+        // Reading back our own edit says nothing about the source.
+        if (!sourceLoaded || writtenValues.get(id) === loaded) continue;
+        records.delete(id);
+        sourceValues.delete(id);
+        unsavedKeys.delete(id);
+        unsavedRemovals.add(id);
+        hasLanded = true;
+        continue;
+      }
+      if (sourceLoaded) {
+        const wasStale = Boolean(record.stale);
+        sourceValues.set(id, loaded);
+        updateStale(record);
+        if (Boolean(record.stale) !== wasStale) changed = true;
+      }
+      applyEdit(record);
     }
-    return changed;
+    if (hasLanded) persist();
+    return changed || hasLanded;
   };
 
   /** Applies edits to every bundle that is already loaded. */
@@ -264,8 +327,10 @@ export function createEditStore(
   };
 
   /** The app added resources itself (e.g. `addResourceBundle` after a dynamic import). */
-  const onAdded = (lng: string, ns: string) => {
+  const onAdded = (lng: string, ns: string, resources?: unknown) => {
     if (isWritingToI18next) return;
+    // A string here is the key of a single `addResource`, not a whole bundle.
+    if (typeof resources !== 'string') editsOnlyBundles.delete(bundleId(lng, ns));
     if (applyBundle(lng, ns)) notify();
   };
 
@@ -288,21 +353,28 @@ export function createEditStore(
     save(edit) {
       const key = recordId(edit.lng, edit.ns, edit.key);
       const existing = records.get(key);
+      if (!existing && isSourceLoaded(edit.lng, edit.ns)) {
+        const loaded = stringResource(instance, edit.lng, edit.ns, edit.key);
+        sourceValues.set(key, edit.original ?? loaded);
+      }
       const record: EditRecord = {
         lng: edit.lng,
         ns: edit.ns,
         key: edit.key,
         value: edit.value,
-        original: existing
-          ? existing.original
-          : (edit.original ?? stringResource(instance, edit.lng, edit.ns, edit.key)),
+        // Saving on top of a changed source accepts that source as the new original.
+        original: sourceValues.has(key)
+          ? sourceValues.get(key)
+          : existing
+            ? existing.original
+            : edit.original,
         updatedAt: Date.now(),
       };
       const fallbackLng = edit.fallbackLng ?? existing?.fallbackLng;
       if (fallbackLng) record.fallbackLng = fallbackLng;
-      if (existing?.stale) record.stale = true;
+      updateStale(record);
       records.set(key, record);
-      applyValue(record, record.value);
+      applyEdit(record);
       unsavedRemovals.delete(key);
       unsavedKeys.add(key);
       persist();
@@ -332,6 +404,7 @@ export function createEditStore(
     },
     changeCount: () =>
       [...records.values()].filter((record) => record.value !== record.original).length,
+    hasOnlyEdits,
     get persistent() {
       return persistent;
     },

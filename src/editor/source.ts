@@ -6,7 +6,8 @@ import { fillTemplate } from './template';
 
 export interface SourceFile {
   text: string;
-  origin: 'loadSource' | 'backend' | 'memory' | 'missing';
+  /** `missing`: the file doesn't exist yet. `unavailable`: it may exist but couldn't be read. */
+  origin: 'loadSource' | 'backend' | 'memory' | 'missing' | 'unavailable';
   approximate: boolean;
 }
 
@@ -68,10 +69,10 @@ async function fromLoadSource(
   return undefined;
 }
 
-function backendLoadPath(instance: i18n): LoadPath | undefined {
+function backendOf(instance: i18n): { options?: { loadPath?: LoadPath } } | undefined {
   const connector = instance.services?.backendConnector as unknown as
     { backend?: { options?: { loadPath?: LoadPath } } } | undefined;
-  return connector?.backend?.options?.loadPath;
+  return connector?.backend;
 }
 
 async function fromBackend(
@@ -81,7 +82,7 @@ async function fromBackend(
   options: ResolvedOptions,
   fetchImpl: typeof fetch,
 ): Promise<SourceFile | undefined> {
-  const loadPath = backendLoadPath(instance);
+  const loadPath = backendOf(instance)?.options?.loadPath;
   if (!loadPath) return undefined;
   try {
     const template = typeof loadPath === 'function' ? await loadPath([lng], [ns]) : loadPath;
@@ -95,19 +96,29 @@ async function fromBackend(
   }
 }
 
-/** Finds the original translation file for `(lng, ns)` so exports can be drop-in replacements. */
+/**
+ * Finds the original translation file for `(lng, ns)` so exports can be drop-in replacements.
+ * `hasOnlyEdits` tells whether the bundle in i18next holds nothing but edits, in which case it
+ * is no substitute for the file.
+ */
 export async function resolveSource(
   instance: i18n,
   lng: string,
   ns: string,
   options: ResolvedOptions,
   fetchImpl: typeof fetch = (...args) => globalThis.fetch(...args),
+  hasOnlyEdits: (lng: string, ns: string) => boolean = () => false,
 ): Promise<SourceFile> {
   const fromOption = await fromLoadSource(lng, ns, options);
   if (fromOption) return fromOption;
   const fromHttp = await fromBackend(instance, lng, ns, options, fetchImpl);
   if (fromHttp) return fromHttp;
-  const bundle = instance.getResourceBundle(lng, ns) as object | undefined;
+
+  const loadedBundle = () =>
+    hasOnlyEdits(lng, ns) ? undefined : (instance.getResourceBundle(lng, ns) as object | undefined);
+  // This page may not use the namespace: let the app's backend load it now.
+  if (!loadedBundle() && backendOf(instance)) await instance.reloadResources([lng], [ns]);
+  const bundle = loadedBundle();
   if (bundle && typeof bundle === 'object') {
     return {
       text: fromObject(structuredClone(bundle), generatedFormat(options)),
@@ -115,5 +126,7 @@ export async function resolveSource(
       approximate: true,
     };
   }
-  return emptyFile(options);
+  const file = emptyFile(options);
+  // Without a loader the app has everything in memory, so the file really doesn't exist.
+  return options.loadSource || backendOf(instance) ? { ...file, origin: 'unavailable' } : file;
 }

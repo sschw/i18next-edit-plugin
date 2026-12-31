@@ -14,9 +14,22 @@ interface EntryTexts {
   /** Current value in i18next for `lng`. */
   current: string | undefined;
   fallbackText: string | undefined;
-  /** Value before the first edit. */
+  /** Source text the edit replaces. */
   original: string | undefined;
 }
+
+/** The text an edit replaces: the source's current text if it changed since the edit. */
+const sourceText = (record: EditRecord) => (record.stale ? record.source : record.original);
+
+/** Text typed for one translation, kept while the dialog is open. */
+interface Draft {
+  entry: RegistryEntry;
+  isFallback: boolean;
+  initial: string;
+  value: string;
+}
+
+const draftId = ({ lng, ns, key }: RegistryEntry) => JSON.stringify([lng, ns, key]);
 
 function entryTexts(instance: i18n, store: EditStore, entry: RegistryEntry): EntryTexts {
   const { lng, ns, key, usedLng } = entry;
@@ -27,7 +40,7 @@ function entryTexts(instance: i18n, store: EditStore, entry: RegistryEntry): Ent
     record,
     current,
     fallbackText: usedLng ? stringResource(instance, usedLng, ns, key) : undefined,
-    original: record ? record.original : current,
+    original: record ? sourceText(record) : current,
   };
 }
 
@@ -90,16 +103,32 @@ export function openEditDialog(ctx: {
   const dialog = el('dialog', { part: 'dialog' });
   dialog.setAttribute('aria-label', 'Edit translation');
   let selectedIndex = 0;
+  const drafts = new Map<string, Draft>();
+
+  const unsavedDrafts = () => [...drafts.values()].filter((draft) => draft.value !== draft.initial);
 
   const close = () => {
     if (dialog.open) dialog.close();
     dialog.remove();
   };
+  const cancel = () => {
+    if (unsavedDrafts().length > 0 && !globalThis.confirm('Discard your unsaved changes?')) return;
+    close();
+  };
 
   const pickerLabel = (binding: Binding) => {
-    if (binding.kind === 'attribute') return binding.attribute ?? 'attribute';
+    const entry = registry.get(binding.id);
+    const draft = entry && drafts.get(draftId(entry));
+    const suffix = draft && draft.value !== draft.initial ? ' (edited)' : '';
+    if (binding.kind === 'attribute') return (binding.attribute ?? 'attribute') + suffix;
     const textBindings = bindings.filter((other) => other.kind === 'text').length;
-    return textBindings > 1 ? `Text: ${registry.get(binding.id)?.key ?? '?'}` : 'Text';
+    return (textBindings > 1 ? `Text: ${entry?.key ?? '?'}` : 'Text') + suffix;
+  };
+
+  const saveDraft = ({ entry, isFallback, value }: Draft): EditRecord => {
+    const { lng, ns, key, usedLng } = entry;
+    const fallback = isFallback && usedLng ? { fallbackLng: usedLng } : {};
+    return store.save({ lng, ns, key, value, ...fallback });
   };
 
   const renderEntry = (entry: RegistryEntry): HTMLElement[] => {
@@ -120,7 +149,10 @@ export function openEditDialog(ctx: {
     });
 
     const textarea = el('textarea', { part: 'value' });
-    textarea.value = record?.value ?? current ?? (entry.missing ? '' : (fallbackText ?? ''));
+    const initial = record?.value ?? current ?? (entry.missing ? '' : (fallbackText ?? ''));
+    const draft = drafts.get(draftId(entry)) ?? { entry, isFallback, initial, value: initial };
+    drafts.set(draftId(entry), draft);
+    textarea.value = draft.value;
     textarea.spellcheck = true;
     textarea.setAttribute('aria-label', 'Translation');
 
@@ -129,25 +161,28 @@ export function openEditDialog(ctx: {
       warning.textContent = placeholderWarning(instance, reference, textarea.value);
       warning.hidden = warning.textContent === '';
     };
-    textarea.addEventListener('input', updateWarning);
+    textarea.addEventListener('input', () => {
+      draft.value = textarea.value;
+      updateWarning();
+    });
     updateWarning();
 
     const save = () => {
-      const saved = store.save({
-        lng,
-        ns,
-        key,
-        value: textarea.value,
-        ...(isFallback && usedLng ? { fallbackLng: usedLng } : {}),
-      });
+      draft.value = textarea.value;
+      // Everything typed in this dialog; with nothing typed, the shown text as it is.
+      const unsaved = unsavedDrafts();
+      const saved = (unsaved.length > 0 ? unsaved : [draft]).map(saveDraft);
       close();
-      ctx.onSaved(saved);
+      saved.forEach((edit) => ctx.onSaved(edit));
     };
     const revert = () => {
       const reverted = store.get(lng, ns, key);
       store.revert(lng, ns, key);
-      close();
-      if (reverted) ctx.onSaved({ ...reverted, value: reverted.original ?? '' });
+      drafts.delete(draftId(entry));
+      const keepOpen = unsavedDrafts().length > 0;
+      if (!keepOpen) close();
+      if (reverted) ctx.onSaved({ ...reverted, value: sourceText(reverted) ?? '' });
+      if (keepOpen) render();
     };
 
     textarea.addEventListener('keydown', (event) => {
@@ -163,6 +198,13 @@ export function openEditDialog(ctx: {
     const parts = [
       renderDetails(entry),
       noticeFor(entry, isFallback),
+      record?.stale
+        ? el('p', {
+            part: 'stale',
+            className: 'notice',
+            text: 'The original text has changed since this edit. Save to keep your translation, or revert to use the new original.',
+          })
+        : null,
       el('label', { text: originalLabel }),
       originalBox,
       el('label', { text: 'Translation' }),
@@ -173,7 +215,7 @@ export function openEditDialog(ctx: {
         { className: 'buttons' },
         revertButton,
         el('span', { className: 'spacer' }),
-        button('Cancel', 'cancel', { onClick: close }),
+        button('Cancel', 'cancel', { onClick: cancel }),
         button('Save', 'save', { className: 'primary', onClick: save }),
       ),
     ];
@@ -212,14 +254,15 @@ export function openEditDialog(ctx: {
   };
 
   dialog.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') {
+    // While composing (e.g. Japanese input), Escape only cancels the composition.
+    if (event.key === 'Escape' && !event.isComposing) {
       event.preventDefault();
-      close();
+      cancel();
     }
   });
   dialog.addEventListener('cancel', (event) => {
     event.preventDefault();
-    close();
+    cancel();
   });
 
   root.append(dialog);

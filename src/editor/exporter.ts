@@ -28,6 +28,8 @@ export interface BuiltFile {
   fileName: string;
   content: string;
   approximate: boolean;
+  /** The original wasn't found and may exist: the file must not replace an existing one. */
+  editsOnly: boolean;
   /** Keys whose edit could not be written into this file (e.g. the path conflicts with the source). */
   skipped: string[];
 }
@@ -53,7 +55,11 @@ export function listChangedFiles(store: EditStore): ChangedFile[] {
   return [...filesById.values()].sort(compareFiles);
 }
 
-/** Builds the complete, drop-in replacement file for `(lng, ns)` with all edits applied. */
+/**
+ * Builds the complete, drop-in replacement file for `(lng, ns)` with all edits applied.
+ * Rejects when the original is known to have content but can't be read: the result would
+ * silently drop every other translation.
+ */
 export async function buildFile(
   instance: i18n,
   store: EditStore,
@@ -62,7 +68,8 @@ export async function buildFile(
   options: ResolvedOptions,
 ): Promise<BuiltFile> {
   const keySeparator = instance.options.keySeparator ?? '.';
-  const source = await resolveSource(instance, lng, ns, options);
+  const path = fillTemplate(options.filePath, lng, ns);
+  const source = await resolveSource(instance, lng, ns, options, undefined, store.hasOnlyEdits);
   const format = detectFormat(source.text, options.format);
 
   // Another language's file tells where a key that is new in this file belongs.
@@ -70,7 +77,7 @@ export async function buildFile(
   const referenceText = async (referenceLng: string) => {
     let pending = referenceFiles.get(referenceLng);
     if (!pending) {
-      pending = resolveSource(instance, referenceLng, ns, options);
+      pending = resolveSource(instance, referenceLng, ns, options, undefined, store.hasOnlyEdits);
       referenceFiles.set(referenceLng, pending);
     }
     return (await pending).text.replace(/^\uFEFF/, '');
@@ -84,6 +91,14 @@ export async function buildFile(
     .list()
     .filter((record) => record.lng === lng && record.ns === ns && record.value !== record.original);
 
+  const hasNoSource = source.origin === 'missing' || source.origin === 'unavailable';
+  if (hasNoSource && edits.some((edit) => edit.original !== undefined)) {
+    throw new Error(
+      `The original file ${path} could not be loaded, so the export would contain only the edited keys. ` +
+        'Open a page that uses these translations and export again.',
+    );
+  }
+
   for (const edit of edits) {
     try {
       const existingPath = resolveKeyPath(text, edit.key, keySeparator);
@@ -93,13 +108,13 @@ export async function buildFile(
       }
       const referenceLng = edit.fallbackLng ?? instance.languages?.find((other) => other !== lng);
       const reference = referenceLng ? await referenceText(referenceLng) : undefined;
-      const path =
+      const newPath =
         (reference && resolveKeyPath(reference, edit.key, keySeparator)) ||
         defaultKeyPath(edit.key, keySeparator);
       const referenceOrder = reference
         ? (insertPath: JsonPath) => siblingKeys(reference, insertPath)
         : undefined;
-      text = setValue(text, path, edit.value, format, referenceOrder);
+      text = setValue(text, newPath, edit.value, format, referenceOrder);
     } catch {
       // One unwritable edit must not block the rest of the file.
       skipped.push(edit.key);
@@ -110,10 +125,11 @@ export async function buildFile(
   return {
     lng,
     ns,
-    path: fillTemplate(options.filePath, lng, ns),
+    path,
     fileName: fillTemplate(options.fileName, lng, ns),
     content: bom + text,
     approximate: source.approximate,
+    editsOnly: source.origin === 'unavailable',
     skipped,
   };
 }
