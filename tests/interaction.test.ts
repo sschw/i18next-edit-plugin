@@ -36,9 +36,16 @@ beforeEach(() => {
     <p id="p">${m(1, 'Hallo')}</p>
     <a id="a" href="#x"><svg id="icon"></svg><span id="label">${m(2, 'Go')}</span></a>
     <button id="plain">plain</button>
-    <input id="i" placeholder="${m(3, 'Suche')}">`;
+    <input id="i" placeholder="${m(3, 'Suche')}">
+    <section title="${m(4, 'Bereich')}">
+      <button title="${m(5, 'Tipp')}"><i></i><span id="nested">${m(6, 'Text')}</span> 3</button>
+      <p id="other">${m(7, 'Absatz')}</p>
+    </section>
+    <div title="${m(8, 'Hinweis')}"><span id="only">${m(9, 'Info')}</span></div>
+    <div title="${m(10, 'Bild')}"><img id="image" title="${m(11, 'Logo')}"></div>
+    <div title="${m(12, 'Formular')}"><input id="first" title="${m(13, 'Eins')}"><input></div>`;
   ({ root, host } = createShadowRoot(document));
-  scanner = createScanner(document, ['placeholder'], (n) => host.contains(n));
+  scanner = createScanner(document, ['placeholder', 'title'], (n) => host.contains(n));
   toolbar = fakeToolbar();
   opened = [];
   ({ destroy } = createInteraction({
@@ -142,4 +149,26 @@ test('the outline is placed before the editor UI, so the UI is painted over it',
   const children = [...root.children];
   expect(children.indexOf(outline()!)).toBeLessThan(children.indexOf(ui));
   expect(children[0]!.tagName).toBe('STYLE');
+});
+
+describe('double-click also offers the tooltip around the text', () => {
+  const idsFor = (sel: string) => {
+    toolbar.setEditMode(true);
+    fire($(sel), 'dblclick');
+    return opened[0]!.map((binding) => binding.id);
+  };
+
+  test('of the button it is in, but not of the section around that', () => {
+    expect(idsFor('#nested')).toEqual([6, 5]);
+  });
+  test('of a wrapper that contains nothing else', () => {
+    expect(idsFor('#only')).toEqual([9, 8]);
+    opened = [];
+    expect(idsFor('#image')).toEqual([11, 10]);
+  });
+  test('not of a container with other content', () => {
+    expect(idsFor('#other')).toEqual([7]);
+    opened = [];
+    expect(idsFor('#first')).toEqual([13]);
+  });
 });

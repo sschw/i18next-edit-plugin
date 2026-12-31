@@ -115,6 +115,11 @@ test('several text bindings are labelled with their key', () => {
   expect(qa('pick').map((b) => b.textContent)).toEqual(['Text: items_one', 'Text: search']);
 });
 
+test('attributes with the same name are labelled with their key', () => {
+  open([text(entry('items_one')), attr(entry('search'), 'title'), attr(entry('only'), 'title')]);
+  expect(qa('pick').map((b) => b.textContent)).toEqual(['Text', 'title: search', 'title: only']);
+});
+
 test('placeholder warning is non-blocking', () => {
   open([text(entry('items_other', { params: { count: 3 } }))]);
   expect(q('warning')!.hidden).toBe(true);

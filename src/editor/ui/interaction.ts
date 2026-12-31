@@ -9,6 +9,27 @@ const INTERACTIVE =
 const OUTLINE_GAP = 2;
 
 /**
+ * The translations offered for `element`: its own, then those in attributes (e.g. a tooltip)
+ * of the elements around it, up to the link or button it belongs to. Outside of links and
+ * buttons, only wrappers that contain nothing but `element` count.
+ */
+function editableBindings(scanner: Scanner, element: Element): Binding[] {
+  const bindings = scanner.bindingsFor(element);
+  const interactive = element.closest(INTERACTIVE);
+  const text = element.textContent.trim();
+  const isWrapper = (outer: Element) =>
+    text === ''
+      ? outer.childElementCount === 1 && outer.textContent.trim() === ''
+      : outer.textContent.trim() === text;
+
+  for (let outer = element.parentElement; outer; outer = outer.parentElement) {
+    if (!interactive?.contains(outer) && !isWrapper(outer)) break;
+    bindings.push(...scanner.bindingsFor(outer).filter(({ kind }) => kind === 'attribute'));
+  }
+  return bindings;
+}
+
+/**
  * While edit mode is on: outlines translated elements on hover, opens the
  * dialog on double-click and stops clicks from activating links and buttons
  * that contain translations.
@@ -86,7 +107,7 @@ export function createInteraction(ctx: {
     block(event);
     doc.getSelection?.()?.removeAllRanges();
     hideOutline();
-    ctx.openDialog(scanner.bindingsFor(boundElement));
+    ctx.openDialog(editableBindings(scanner, boundElement));
   };
 
   const onPointerOver = (event: Event) => {

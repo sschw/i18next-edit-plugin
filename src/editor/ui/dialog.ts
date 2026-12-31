@@ -120,9 +120,11 @@ export function openEditDialog(ctx: {
     const entry = registry.get(binding.id);
     const draft = entry && drafts.get(draftId(entry));
     const suffix = draft && draft.value !== draft.initial ? ' (edited)' : '';
-    if (binding.kind === 'attribute') return (binding.attribute ?? 'attribute') + suffix;
-    const textBindings = bindings.filter((other) => other.kind === 'text').length;
-    return (textBindings > 1 ? `Text: ${entry?.key ?? '?'}` : 'Text') + suffix;
+    const name = binding.kind === 'text' ? 'Text' : (binding.attribute ?? 'attribute');
+    const sameName = bindings.filter(
+      (other) => other.kind === binding.kind && other.attribute === binding.attribute,
+    );
+    return (sameName.length > 1 ? `${name}: ${entry?.key ?? '?'}` : name) + suffix;
   };
 
   const saveDraft = ({ entry, isFallback, value }: Draft): EditRecord => {

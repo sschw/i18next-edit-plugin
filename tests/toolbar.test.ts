@@ -152,6 +152,22 @@ test('language select calls changeLanguage and follows languageChanged', async (
   expect((part('lang') as HTMLSelectElement).value).toBe('de');
 });
 
+test('language select shows a chosen language that has no translations yet', async () => {
+  i = await inst({ supportedLngs: ['de', 'en', 'fr'] });
+  setup();
+  click('toggle');
+  await i.changeLanguage('fr');
+  expect(i.resolvedLanguage).not.toBe('fr');
+  expect((part('lang') as HTMLSelectElement).value).toBe('fr');
+});
+
+test('language select shows the resolved language when the exact one is not offered', async () => {
+  i = await inst({ lng: 'de-CH', supportedLngs: ['de', 'en'], nonExplicitSupportedLngs: true });
+  setup();
+  click('toggle');
+  expect((part('lang') as HTMLSelectElement).value).toBe('de');
+});
+
 test('badge shows change count in both states; hidden at 0', () => {
   setup();
   expect(part('badge')).toBeNull();

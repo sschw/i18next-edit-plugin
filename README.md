@@ -123,7 +123,8 @@ Use the `enabled` option to decide in code instead, for example
 1. Open the app with `?i18n-edit` and click **Edit translations** (bottom right), or press
    **Alt+E**.
 2. Double-click any text to edit it. If an element has more than one translation (for example
-   a button with a tooltip), pick the one you want at the top of the dialog.
+   a button with a tooltip), pick the one you want at the top of the dialog. Tooltips of the
+   button or link around the text are offered too.
 3. **Save** shows the change on the page right away. It saves everything you typed in the dialog,
    also for the other translations of the element. **Revert to original** undoes an edit.
 4. Use the language switch to check other languages.

@@ -26,6 +26,8 @@ export const STYLES = `
   direction: ltr;
   visibility: visible;
   cursor: auto;
+  /* The UI is light only: don't take dark form controls from the page's color scheme. */
+  color-scheme: light;
 }
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -162,6 +164,7 @@ dialog textarea {
   width: 100%;
   min-height: 96px;
   padding: 8px;
+  background: #fff;
   border: 1px solid #d0d7de;
   border-radius: 6px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;

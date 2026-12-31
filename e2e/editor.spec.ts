@@ -296,3 +296,20 @@ test('vanilla only: toolbar is unaffected by host styles', async ({ page }) => {
   expect(hostile.fontSize).not.toBe('30px');
   expect(hostile.fontFamily).not.toContain('Comic');
 });
+
+test('vanilla only: editor stays readable on a page with a dark color scheme', async ({ page }) => {
+  await open(page, 'vanilla');
+  await page.evaluate(() => {
+    document.head.insertAdjacentHTML('beforeend', '<meta name="color-scheme" content="dark">');
+  });
+  await enterEditMode(page);
+  await page.locator('#home').dblclick();
+  const colors = (part: string) =>
+    ui(page, part).evaluate((el) => {
+      const s = getComputedStyle(el);
+      return { scheme: s.colorScheme, text: s.color, background: s.backgroundColor };
+    });
+  const light = { scheme: 'light', text: 'rgb(31, 35, 40)', background: 'rgb(255, 255, 255)' };
+  expect(await colors('value')).toEqual(light);
+  expect(await colors('lang')).toEqual(light);
+});

@@ -189,12 +189,16 @@ export function createToolbar(ctx: {
   const renderLanguageSelect = (): HTMLSelectElement => {
     const select = el('select', { part: 'lang' });
     select.setAttribute('aria-label', 'Language');
-    for (const lng of languageList(instance, options.languages)) {
+    const languages = languageList(instance, options.languages);
+    for (const lng of languages) {
       const option = el('option', { text: lng.toUpperCase() });
       option.value = lng;
       select.append(option);
     }
-    select.value = instance.resolvedLanguage ?? instance.language;
+    // `resolvedLanguage` is a fallback while the chosen language has no translations yet.
+    select.value = languages.includes(instance.language)
+      ? instance.language
+      : (instance.resolvedLanguage ?? instance.language);
     select.addEventListener('change', () => void instance.changeLanguage(select.value));
     return select;
   };
