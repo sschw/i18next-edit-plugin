@@ -130,8 +130,9 @@ i18next's `languageChanged` event, as react-i18next does.
 
 ### Several i18next instances
 
-Instances on the same page share one toolbar. Edits are kept per language, namespace and key, so
-give an instance its own `storageKey` if it uses the same namespace names as another one.
+Instances on the same page share one toolbar. Edits are kept per language, namespace and key, and
+instances that load the same namespace share its edits. If two instances use the same namespace
+name for different files, give one of them its own `storageKey`.
 
 ## Enabling
 

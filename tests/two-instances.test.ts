@@ -1,22 +1,19 @@
 // In its own file: editors can't be stopped, and one from another test would read the markers first.
-import i18next from 'i18next';
+import i18next, { type Resource } from 'i18next';
 import { EditPlugin } from '../src/core/plugin';
 import { createRegistry } from '../src/core/registry';
 import { startEditor } from '../src/editor/index';
-import type { Registry } from '../src/types';
 
 describe('two i18next instances on one page', () => {
-  const app = async (ns: string, text: string) => {
+  const registry = createRegistry();
+  const appWith = async (ns: string, resources: Resource) => {
     const x = i18next.createInstance();
     await x
       .use(EditPlugin({ enabled: true }, { registry, loadEditor: async () => ({ startEditor }) }))
-      .init({ lng: 'de', ns: [ns], defaultNS: ns, resources: { de: { [ns]: { title: text } } } });
+      .init({ lng: 'de', ns: [ns], defaultNS: ns, resources });
     return x;
   };
-  let registry: Registry;
-  beforeEach(() => {
-    registry = createRegistry();
-  });
+  const app = (ns: string, text: string) => appWith(ns, { de: { [ns]: { title: text } } });
 
   test('share one toolbar, and each text opens and saves in its own instance', async () => {
     const one = await app('one', 'Eins');
@@ -49,5 +46,57 @@ describe('two i18next instances on one page', () => {
     expect(one.getResource('de', 'one', 'title')).toBe('one neu');
     expect(two.getResource('de', 'two', 'title')).toBe('two neu');
     expect(one.hasResourceBundle('de', 'two')).toBe(false);
+  });
+
+  test.each([
+    ['own', () => ({ de: { own: { a: { b: 'B' }, c: 'C' } } })],
+    // Both instances then work on the same objects.
+    [
+      'same',
+      (
+        (shared) => () =>
+          shared
+      )({ de: { same: { a: { b: 'B' }, c: 'C' } } }),
+    ],
+  ])('keep the edits of a shared namespace in step (%s resources)', async (ns, resources) => {
+    const [one, two] = [await appWith(ns, resources()), await appWith(ns, resources())];
+    await vi.waitFor(() => expect(registry.addInstance).toBeDefined());
+    await new Promise((r) => setTimeout(r, 20));
+    const main = document.createElement('main');
+    main.innerHTML = `<p id="p1">${one.t('a.b')}</p><p id="p2">${two.t('a.b')}</p><p id="p3">${two.t('c')}</p>`;
+    document.body.append(main);
+    await new Promise((r) => setTimeout(r, 0));
+    const shadow = document.querySelector('[data-i18next-edit-root]')!.shadowRoot!;
+    const ui = <T extends HTMLElement>(part: string) =>
+      shadow.querySelector<T>(`[data-part="${part}"]`)!;
+    ui('toggle')?.click();
+    const openDialog = (id: string) =>
+      main
+        .querySelector(id)!
+        .dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+    const edit = (id: string, value: string) => {
+      openDialog(id);
+      ui<HTMLTextAreaElement>('value').value = value;
+      ui('save').click();
+    };
+    const rows = () =>
+      [...shadow.querySelectorAll('[data-part="file-row"]')]
+        .map((row) => row.textContent)
+        .filter((text) => text.includes(`/${ns}.json`));
+
+    edit('#p1', 'neu');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(two.getResource('de', ns, 'a.b')).toBe('neu');
+    expect(main.querySelector('#p2')!.textContent).toBe('neu');
+    edit('#p3', 'C neu');
+    expect(rows()).toEqual([`de/${ns}.json — 2 changesDownload`]);
+
+    openDialog('#p1');
+    ui('revert').click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(rows()).toEqual([`de/${ns}.json — 1 changeDownload`]);
+    expect([one, two].map((x) => x.getResource('de', ns, 'a.b'))).toEqual(['B', 'B']);
+    expect(main.querySelector('#p2')!.textContent).toBe('B');
+    main.remove();
   });
 });

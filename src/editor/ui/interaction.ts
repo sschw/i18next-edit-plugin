@@ -63,13 +63,15 @@ export function createInteraction(ctx: {
 
   /**
    * Whether edit mode takes over at `target`. A link or button (or one around it) counts when it
-   * contains a translation; without one it keeps working, even inside a translated text.
+   * contains a translation or is part of one. Others keep working, even next to translated text.
    */
   const isEditable = (target: Element): boolean => {
     let interactive = target.closest(INTERACTIVE);
     if (!interactive) return scanner.closestBound(target) !== null;
     for (; interactive; interactive = interactive.parentElement?.closest(INTERACTIVE) ?? null) {
-      if (scanner.hasBindingWithin(interactive)) return true;
+      if (scanner.hasBindingWithin(interactive) || scanner.isInsideTranslation(interactive)) {
+        return true;
+      }
     }
     return false;
   };

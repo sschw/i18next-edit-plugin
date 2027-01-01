@@ -36,8 +36,6 @@ interface Draft {
   value: string;
 }
 
-const draftId = ({ lng, ns, key }: RegistryEntry) => JSON.stringify([lng, ns, key]);
-
 function entryTexts(instance: i18n, store: EditStore, entry: RegistryEntry): EntryTexts {
   const { lng, ns, key, usedLng } = entry;
   const record = store.get(lng, ns, key);
@@ -113,6 +111,8 @@ export function openEditDialog(ctx: {
   let selectedIndex = 0;
   const drafts = new Map<string, Draft>();
 
+  const draftId = ({ i18n, lng, ns, key }: RegistryEntry) =>
+    JSON.stringify([i18n && registry.instanceNumber(i18n), lng, ns, key]);
   const unsavedDrafts = () => [...drafts.values()].filter((draft) => draft.value !== draft.initial);
 
   const close = () => {

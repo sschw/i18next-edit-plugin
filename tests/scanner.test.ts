@@ -236,6 +236,20 @@ describe('current value of form fields', () => {
     expect(textarea.value).toBe('Text');
   });
 
+  test.each(['submit', 'button', 'reset'])('a translated %s input is bound', (type) => {
+    document.body.innerHTML = `<input id="i" type="${type}" value="${m(5, 'Senden')}">`;
+    const sc = scan();
+    expect(sc.bindingsFor($('#i')).map((b) => b.id)).toEqual([5]);
+    expect(($('#i') as HTMLInputElement).value).toBe('Senden');
+  });
+
+  test('an untouched input keeps following its value attribute', () => {
+    document.body.innerHTML = `<input id="i" value="${m(6, 'Alt')}">`;
+    scan();
+    $('#i').setAttribute('value', 'Neu');
+    expect(($('#i') as HTMLInputElement).value).toBe('Neu');
+  });
+
   test('text typed by the user is left alone', async () => {
     document.body.innerHTML = `<input id="i" value="${m(4, 'Alt')}">`;
     scan();
@@ -256,4 +270,67 @@ test('addAttributes scans further attributes, now and later', async () => {
   $('#p').setAttribute('title', m(3, 'Titel'));
   await flush();
   expect(sc.bindingsFor($('#p')).map((b) => b.id)).toEqual([2, 3]);
+});
+
+test('addAttributes keeps the translations found before', () => {
+  document.body.innerHTML = `<p id="p" title="${m(1, 'Titel')}">${m(2, 'Text')}</p>`;
+  const sc = scan();
+  const ids = () => sc.bindingsFor($('#p')).map((b) => b.id);
+  const before = ids();
+  sc.addAttributes(['data-tip']);
+  expect(ids()).toEqual(before);
+  expect(before).toHaveLength(2);
+});
+
+describe('a sentence with a link, when a framework updates only some of its text nodes', () => {
+  const setup = () => {
+    document.body.innerHTML = `<p id="p">${m(1, 'Bitte <a id="l">AGB</a> lesen')}</p>`;
+    const sc = scan();
+    const nodes = $('#p').childNodes;
+    const [start, end] = [nodes[0] as Text, nodes[2] as Text];
+    const [markedStart, markedEnd] = m(1, '|').split('|') as [string, string];
+    const state = () => ({
+      ids: sc.bindingsFor($('#p')).map((b) => b.id),
+      link: sc.isInsideTranslation($('#l')),
+    });
+    return { start, end, markedStart, markedEnd, state };
+  };
+  const bound = { ids: [1], link: true };
+
+  test('the first one', async () => {
+    const { start, markedStart, state } = setup();
+    expect(state()).toEqual(bound);
+    start.nodeValue = `${markedStart}Nun `;
+    await flush();
+    expect(state()).toEqual(bound);
+  });
+  test('the last one', async () => {
+    const { end, markedEnd, state } = setup();
+    end.nodeValue = ` beachten${markedEnd}`;
+    await flush();
+    expect(state()).toEqual(bound);
+    expect(end.nodeValue).toBe(' beachten');
+  });
+  test('one after the other, then both', async () => {
+    const { start, end, markedStart, markedEnd, state } = setup();
+    for (const update of [
+      () => (end.nodeValue = ` a${markedEnd}`),
+      () => (start.nodeValue = `${markedStart}b `),
+      () => (end.nodeValue = ` c${markedEnd}`),
+      () => {
+        start.nodeValue = `${markedStart}d `;
+        end.nodeValue = ` d${markedEnd}`;
+      },
+    ]) {
+      update();
+      await flush();
+      expect(state()).toEqual(bound);
+    }
+  });
+  test('the first one with unmarked text: the sentence is gone', async () => {
+    const { start, state } = setup();
+    start.nodeValue = 'fest ';
+    await flush();
+    expect(state()).toEqual({ ids: [], link: false });
+  });
 });

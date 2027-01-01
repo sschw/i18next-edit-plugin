@@ -523,4 +523,94 @@ describe('two i18next instances', () => {
     await vi.waitFor(() => expect(other.language).toBe('fr'));
     expect(i.language).toBe('de');
   });
+
+  test('the language switch shows the chosen language, so it can be changed back', async () => {
+    i = await inst({ supportedLngs: ['de', 'en'] });
+    await setupTwo();
+    const choose = (lng: string) => {
+      const select = part('lang') as HTMLSelectElement;
+      select.value = lng;
+      select.dispatchEvent(new Event('change'));
+    };
+    choose('fr');
+    await vi.waitFor(() => expect(other.language).toBe('fr'));
+    expect((part('lang') as HTMLSelectElement).value).toBe('fr');
+    choose('de');
+    await vi.waitFor(() => expect(other.language).toBe('de'));
+    expect((part('lang') as HTMLSelectElement).value).toBe('de');
+  });
+
+  describe('an edit whose namespace is not loaded on this page', () => {
+    const edit = { lng: 'de', ns: 'shop', key: 's', value: 'Neu', updatedAt: 1 };
+    const setupUnloaded = async (loadOther: () => Promise<string | null>, original?: string) => {
+      shared = fakeStorage();
+      shared.setItem('k:edits', JSON.stringify([{ ...edit, original }]));
+      setup({ storage: shared });
+      other = await inst({ resources: { de: { other: { o: 'O' } } } });
+      tb.addContext({
+        i18n: other,
+        store: createEditStore(other, 'k', shared),
+        options: opts({ loadSource: loadOther, filePath: 'second/{{lng}}/{{ns}}.json' }),
+        showEdits: vi.fn(),
+      });
+      click('toggle');
+      click('export');
+      click('download');
+    };
+
+    test('is exported with the instance that has the original', async () => {
+      await setupUnloaded(async () => '{\n  "s": "Alt",\n  "z": "Z"\n}\n', 'Alt');
+      await vi.waitFor(() => expect(downloadText).toHaveBeenCalled());
+      expect(vi.mocked(downloadText).mock.calls[0]![1]).toBe('{\n  "s": "Neu",\n  "z": "Z"\n}\n');
+      await vi.waitFor(() =>
+        expect(part('file-row')!.textContent).toContain('second/de/shop.json'),
+      );
+    });
+    test('has a note when one instance could not tell whether the file exists', async () => {
+      await setupUnloaded(() => Promise.reject(new Error('offline')));
+      await vi.waitFor(() => expect(part('edits-only')).not.toBeNull());
+    });
+    test('fails when no instance finds an original that must exist', async () => {
+      const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+      await setupUnloaded(async () => null, 'Alt');
+      await vi.waitFor(() => expect(part('export-error')).not.toBeNull());
+      expect(downloadText).not.toHaveBeenCalled();
+      err.mockRestore();
+    });
+  });
+});
+
+test('the zip has every file that could be built and names the others', async () => {
+  const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const shared = fakeStorage();
+  const old = { lng: 'de', ns: 'old', key: 'k', value: 'Neu', original: 'Alt', updatedAt: 1 };
+  shared.setItem('k:edits', JSON.stringify([old]));
+  setup({ storage: shared });
+  store.save({ lng: 'de', ns: 'common', key: 'a', value: 'eins' });
+  click('toggle');
+  click('export');
+  click('download-all');
+  await vi.waitFor(() => expect(downloadZip).toHaveBeenCalled());
+  expect(vi.mocked(downloadZip).mock.calls[0]![1].map((file) => file.path)).toEqual([
+    'de/common.json',
+  ]);
+  await vi.waitFor(() => expect(part('export-error')!.textContent).toContain('de/old.json'));
+  expect(part('export-error')!.textContent).toContain('Not in the zip');
+  err.mockRestore();
+});
+
+test('no zip is downloaded when no file could be built', async () => {
+  const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const shared = fakeStorage();
+  const old = (ns: string) => ({
+    ...{ lng: 'de', ns, key: 'k', value: 'Neu', original: 'Alt', updatedAt: 1 },
+  });
+  shared.setItem('k:edits', JSON.stringify([old('old1'), old('old2')]));
+  setup({ storage: shared });
+  click('toggle');
+  click('export');
+  click('download-all');
+  await vi.waitFor(() => expect(part('export-error')).not.toBeNull());
+  expect(downloadZip).not.toHaveBeenCalled();
+  err.mockRestore();
 });

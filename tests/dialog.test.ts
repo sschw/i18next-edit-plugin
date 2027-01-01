@@ -343,3 +343,27 @@ test('a string of an instance the editor does not know is not editable', () => {
   expect(q('value')).toBeNull();
   expect(q('dialog')!.textContent).toContain('Reload the page');
 });
+
+test('the same key of two instances has separate drafts', () => {
+  const other = i18next.createInstance();
+  void other.init({ lng: 'de', resources: { de: { cart: { search: 'Finden' } } } });
+  const otherStore = createEditStore(other, 'k2', fakeStorage());
+  const ids = [i, other].map((i18n) => entry('search', { i18n }));
+  openEditDialog({
+    root,
+    registry,
+    bindings: [text(ids[0]!), attr(ids[1]!, 'title')],
+    contextFor: (e) => ({
+      i18n: e.i18n!,
+      store: e.i18n === other ? otherStore : store,
+      showEdits: () => {},
+    }),
+  });
+  expect(value().value).toBe('Suche');
+  root.querySelectorAll<HTMLElement>('[data-part="pick"]')[1]!.click();
+  expect(value().value).toBe('Finden');
+  type('Los');
+  q('save')!.click();
+  expect(otherStore.list()).toMatchObject([{ key: 'search', value: 'Los' }]);
+  expect(store.list()).toEqual([]);
+});

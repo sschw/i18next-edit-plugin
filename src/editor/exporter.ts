@@ -28,6 +28,8 @@ export interface BuiltFile {
   fileName: string;
   content: string;
   approximate: boolean;
+  /** The original was read. Otherwise the file doesn't exist yet or is unavailable. */
+  hasOriginal: boolean;
   /** The original wasn't found and may exist: the file must not replace an existing one. */
   editsOnly: boolean;
   /** Keys whose edit could not be written into this file (e.g. the path conflicts with the source). */
@@ -129,6 +131,7 @@ export async function buildFile(
     fileName: fillTemplate(options.fileName, lng, ns),
     content: bom + text,
     approximate: source.approximate,
+    hasOriginal: !hasNoSource,
     editsOnly: source.origin === 'unavailable',
     skipped,
   };

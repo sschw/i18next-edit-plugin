@@ -52,3 +52,20 @@ test('several edits cause a single re-render', () => {
   expect(onEdit).toHaveBeenCalledTimes(2);
   scanner.disconnect();
 });
+
+test('a key without an edit shows its default text again', async () => {
+  document.body.innerHTML = `<p id="p">${i.t('checkout', 'Zur Kasse')}</p>`;
+  const scanner = createScanner(document, [], () => false);
+  const show = async (value: string | undefined) => {
+    rerender({ i18n: i, scanner, registry }, [
+      { lng: 'de', ns: 'translation', key: 'checkout', value },
+    ]);
+    await flush();
+    return document.querySelector('#p')!.textContent;
+  };
+  i.addResource('de', 'translation', 'checkout', 'Kasse');
+  expect(await show('Kasse')).toBe('Kasse');
+  i.removeResourceBundle('de', 'translation');
+  expect(await show(undefined)).toBe('Zur Kasse');
+  scanner.disconnect();
+});

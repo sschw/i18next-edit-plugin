@@ -23,6 +23,7 @@ export function rerender(
     // Write the marked value: the scanner strips it and re-binds the node, so it stays editable.
     binding.textNode.nodeValue = instance.t(entry.key, {
       ...entry.params,
+      ...(entry.defaultValue !== undefined && { defaultValue: entry.defaultValue }),
       ns: entry.ns,
       lng: entry.lng,
     });

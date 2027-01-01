@@ -7,12 +7,16 @@ export interface Binding {
   attribute?: string;
   /** Set only when the translation is the whole content of exactly one text node. */
   textNode?: Text;
+  /** Set when the translation spans several nodes: the text nodes it starts and ends in. */
+  range?: { start: Text; end: Text };
 }
 
 export interface Scanner {
   bindingsFor(element: Element): Binding[];
   closestBound(target: Element): Element | null;
   hasBindingWithin(element: Element): boolean;
+  /** Whether `element` is markup inside a translation, e.g. a link in a sentence. */
+  isInsideTranslation(element: Element): boolean;
   allBindings(): Binding[];
   subscribe(listener: () => void): () => void;
   /** Scans further attributes, on the current page and from now on. */
@@ -98,6 +102,20 @@ export function createScanner(
     if (list.length === 0) tracked.delete(binding.element);
   };
 
+  /** Drops the bindings made from `textNode` and returns them. */
+  const releaseTextNode = (textNode: Text): Binding[] => {
+    const bindings = bindingsByTextNode.get(textNode) ?? [];
+    bindingsByTextNode.delete(textNode);
+    for (const binding of bindings) {
+      removeBinding(binding);
+      const { start, end } = binding.range ?? {};
+      const otherNode = start === textNode ? end : start;
+      const others = otherNode && bindingsByTextNode.get(otherNode);
+      if (others?.includes(binding)) others.splice(others.indexOf(binding), 1);
+    }
+    return bindings;
+  };
+
   const skipText = (textNode: Text) => {
     const parent = textNode.parentElement;
     return !parent || SKIP_PARENTS.has(parent.tagName) || ignore(textNode);
@@ -108,16 +126,30 @@ export function createScanner(
     let changed = false;
     const openTokens: OpenToken[] = [];
     const toStrip: { node: Text; value: string }[] = [];
+    /**
+     * Frameworks only write the text nodes that changed, so just one end of a translation may
+     * carry its marker again. These are the previous bindings whose other end was left alone.
+     */
+    const halfUpdated: Binding[] = [];
+    const updatedNodes = new Set(nodes);
+    const isLeftAlone = (node: Text) => node.isConnected && !updatedNodes.has(node);
+    const bindRange = (id: number, start: Text, end: Text) => {
+      const element = commonAncestor(start, end);
+      if (!element) return;
+      addBinding({ id, element, kind: 'text', range: { start, end } }, [start, end]);
+      changed = true;
+    };
 
     for (const node of nodes) {
       const text = node.nodeValue ?? '';
       // Drop bindings created earlier from this node: its content was replaced.
-      const previous = bindingsByTextNode.get(node);
-      if (previous) {
-        previous.forEach(removeBinding);
-        bindingsByTextNode.delete(node);
-        changed = true;
-      }
+      const previous = releaseTextNode(node);
+      if (previous.length > 0) changed = true;
+      halfUpdated.push(
+        ...previous.filter(
+          ({ range }) => range && (isLeftAlone(range.start) || isLeftAlone(range.end)),
+        ),
+      );
       if (!hasMarkers(text)) continue;
       toStrip.push({ node, value: strip(text) });
 
@@ -128,19 +160,35 @@ export function createScanner(
           continue;
         }
         const openToken = openTokens.pop();
-        if (!openToken || isTitleText(node)) continue;
-        const element = commonAncestor(openToken.node, node);
+        if (!openToken) {
+          const half = halfUpdated.find(({ range }) => range?.end === node);
+          if (half?.range && isLeftAlone(half.range.start)) {
+            bindRange(half.id, half.range.start, node);
+          }
+          continue;
+        }
+        if (isTitleText(node)) continue;
+        if (openToken.node !== node) {
+          bindRange(openToken.id, openToken.node, node);
+          continue;
+        }
+        const element = node.parentElement;
         if (!element) continue;
-        const sameNode = openToken.node === node;
         const endsNode = strip(text.slice(token.index + token.length)) === '';
         const binding: Binding = { id: openToken.id, element, kind: 'text' };
-        if (sameNode && openToken.startsNode && endsNode) binding.textNode = node;
-        addBinding(binding, sameNode ? [node] : [openToken.node, node]);
+        if (openToken.startsNode && endsNode) binding.textNode = node;
+        addBinding(binding, [node]);
         changed = true;
       }
     }
-    // Unmatched START: the value continues outside what we saw; bind its own parent.
+    // Unmatched START: the value continues outside what we saw; unless its end was left alone,
+    // bind its own parent.
     for (const openToken of openTokens) {
+      const half = halfUpdated.find(({ range }) => range?.start === openToken.node);
+      if (half?.range && isLeftAlone(half.range.end)) {
+        bindRange(openToken.id, openToken.node, half.range.end);
+        continue;
+      }
       const element = openToken.node.parentElement;
       if (!element || element.tagName === 'TITLE') continue;
       addBinding({ id: openToken.id, element, kind: 'text' }, [openToken.node]);
@@ -177,13 +225,14 @@ export function createScanner(
 
   const processElementAttributes = (element: Element): boolean => {
     if (ignore(element)) return false;
-    stripFieldValue(element);
     let changed = false;
     for (const attribute of Array.from(element.attributes)) {
       if (scannedAttributes.has(attribute.name.toLowerCase()) && hasMarkers(attribute.value)) {
         changed = processAttribute(element, attribute.name) || changed;
       }
     }
+    // Only after the attributes: for a submit button, both are the same text.
+    stripFieldValue(element);
     return changed;
   };
 
@@ -301,6 +350,19 @@ export function createScanner(
       }
       return false;
     },
+    isInsideTranslation(element) {
+      const isBefore = (a: Node, b: Node) =>
+        Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+      for (let outer = element.parentElement; outer; outer = outer.parentElement) {
+        const surrounds = ({ range }: Binding) =>
+          range?.start.isConnected &&
+          range.end.isConnected &&
+          isBefore(range.start, element) &&
+          isBefore(element, range.end);
+        if (bindingsByElement.get(outer)?.some(surrounds)) return true;
+      }
+      return false;
+    },
     allBindings() {
       const result: Binding[] = [];
       for (const element of [...tracked]) {
@@ -322,8 +384,12 @@ export function createScanner(
       added.forEach((name) => scannedAttributes.add(name));
       onMutations(observer.takeRecords());
       observer.disconnect();
-      scanDocument();
+      // Attributes only: the texts are stripped already, so scanning them would unbind them.
+      const elements: Element[] = [];
+      if (root.documentElement) collectElements(root.documentElement, elements);
+      const changed = processRoots([], elements);
       observe();
+      if (changed) listeners.forEach((listener) => listener());
     },
     disconnect() {
       observer.disconnect();

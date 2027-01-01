@@ -33,7 +33,15 @@ export const startEditor: StartEditor = (instance, registry, pluginOptions) => {
       rerender({ i18n, scanner, registry, onEdit: options.onEdit }, edits);
     store.onRemoteEdits(showEdits);
     const context = { i18n, store, options, showEdits };
+    // Browsers report storage changes to other tabs only, so tell the page's other instances.
+    const syncSiblings = () =>
+      contexts
+        .filter((other) => other !== context && other.options.storageKey === options.storageKey)
+        .forEach((other) => other.store.sync());
+    store.subscribe(syncSiblings);
     contexts.push(context);
+    // Starting may have removed edits that the source already contains.
+    syncSiblings();
     return context;
   };
   /** Persisted edits were applied by the store; let the app re-render with them. */

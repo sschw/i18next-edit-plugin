@@ -38,7 +38,9 @@ export interface EditStore {
   hasOnlyEdits(lng: string, ns: string): boolean;
   readonly persistent: boolean;
   subscribe(fn: () => void): () => void;
-  /** Reports texts that changed here because of another tab. */
+  /** Adopts what another store (of this page or another tab) wrote to the shared storage. */
+  sync(): void;
+  /** Reports texts on this page that changed because of `sync` or another tab. */
   onRemoteEdits(fn: (edits: AppliedEdit[]) => void): () => void;
   dispose(): void;
 }
@@ -234,7 +236,11 @@ export function createEditStore(
       const current = records.get(key);
       const { lng, ns } = incoming;
       if (!current && isSourceLoaded(lng, ns)) {
-        sourceValues.set(key, stringResource(instance, lng, ns, incoming.key));
+        const loaded = stringResource(instance, lng, ns, incoming.key);
+        // Instances can share resource objects: reading back an edit says nothing about the source.
+        if (loaded === undefined || writtenValues.get(key) !== loaded) {
+          sourceValues.set(key, loaded);
+        }
       }
       updateStale(incoming);
       if (current && current.value === incoming.value) {
@@ -350,12 +356,16 @@ export function createEditStore(
     if (applyBundle(lng, ns)) notify();
   };
 
-  const onStorage = (event: StorageEvent) => {
-    if (event.key !== null && event.key !== itemKey) return;
+  const adoptStored = () => {
     // Lay this tab's unwritten changes over the new stored state so they survive.
     const { changed, edits } = replaceRecords(storedWithLocalChanges());
     if (changed) notify();
-    if (edits.length > 0) remoteListeners.forEach((listener) => listener(edits));
+    const shown = edits.filter(({ lng, ns }) => instance.hasResourceBundle(lng, ns));
+    if (shown.length > 0) remoteListeners.forEach((listener) => listener(shown));
+  };
+
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === itemKey) adoptStored();
   };
 
   records = readStored() ?? new Map();
@@ -431,6 +441,10 @@ export function createEditStore(
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+    sync() {
+      // Without readable storage there is nothing shared, and this store's edits must stay.
+      if (readStored()) adoptStored();
     },
     onRemoteEdits(listener) {
       remoteListeners.add(listener);

@@ -45,6 +45,7 @@ beforeEach(() => {
     <div title="${m(10, 'Bild')}"><img id="image" title="${m(11, 'Logo')}"></div>
     <p id="mixed">${m(20, 'Text')} <button id="unbound">+</button><input id="check" type="checkbox"></p>
     <a id="card" href="#c"><span>${m(21, 'Karte')}</span><button id="inner">x</button></a>
+    <p id="sentence">${m(22, 'Bitte <a id="link" href="#l">AGB</a> lesen')} <a id="more" href="#m">mehr</a></p>
     <div title="${m(12, 'Formular')}"><input id="first" title="${m(13, 'Eins')}"><input></div>`;
   ({ root, host } = createShadowRoot(document));
   scanner = createScanner(document, ['placeholder', 'title'], (n) => host.contains(n));
@@ -192,5 +193,20 @@ describe('controls without a translation of their own', () => {
   });
   test('a control inside a translated link stays blocked, as it would follow the link', () => {
     expect(fire($('#inner'), 'click').defaultPrevented).toBe(true);
+  });
+});
+
+describe('a link that is part of a translated sentence', () => {
+  beforeEach(() => toolbar.setEditMode(true));
+
+  test('is blocked, outlined and opens the sentence', () => {
+    expect(fire($('#link'), 'click').defaultPrevented).toBe(true);
+    fire($('#link'), 'pointerover');
+    expect(outline()!.hidden).toBe(false);
+    fire($('#link'), 'dblclick');
+    expect(opened[0]!.map((b) => b.id)).toEqual([22]);
+  });
+  test('a link after the sentence still works', () => {
+    expect(fire($('#more'), 'click').defaultPrevented).toBe(false);
   });
 });

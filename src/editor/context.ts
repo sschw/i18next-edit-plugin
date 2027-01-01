@@ -1,6 +1,7 @@
 import type { i18n } from 'i18next';
 import type { ResolvedOptions } from '../types';
 import type { AppliedEdit, EditRecord, EditStore } from './edits';
+import { buildFile, type BuiltFile } from './exporter';
 import { bundleId } from './i18n-utils';
 
 /** One i18next instance on the page, with everything the editor needs to edit its texts. */
@@ -14,8 +15,8 @@ export interface EditContext {
 
 /**
  * The pending edits of every instance, each listed once. Instances usually share a storage key,
- * so a store also holds copies of its siblings' edits, which may be outdated: an edit counts
- * only for the instance that uses its namespace.
+ * so each of their stores has all the edits: an edit counts for the instance that uses its
+ * namespace.
  */
 export function pendingEdits(
   contexts: EditContext[],
@@ -39,4 +40,40 @@ export function pendingEdits(
     });
     return { context, records };
   });
+}
+
+/**
+ * Builds the file for `(lng, ns)`. When its namespace isn't loaded on this page, the edits may
+ * belong to any instance with the same storage key: the one that finds the original is used.
+ */
+export async function buildContextFile(
+  contexts: EditContext[],
+  file: { context: EditContext; lng: string; ns: string },
+): Promise<BuiltFile> {
+  const { context, lng, ns } = file;
+  const hasEdits = ({ store }: EditContext) =>
+    store.list().some((record) => record.lng === lng && record.ns === ns);
+  const siblings = context.i18n.hasResourceBundle(lng, ns)
+    ? []
+    : contexts.filter(
+        (other) =>
+          other !== context &&
+          other.options.storageKey === context.options.storageKey &&
+          hasEdits(other),
+      );
+
+  const withoutOriginal: BuiltFile[] = [];
+  const errors: unknown[] = [];
+  for (const { i18n, store, options } of [context, ...siblings]) {
+    try {
+      const built = await buildFile(i18n, store, lng, ns, options);
+      if (built.hasOriginal) return built;
+      withoutOriginal.push(built);
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length > 0) throw errors[0];
+  // Prefer the file with the note that an original may exist.
+  return withoutOriginal.find((built) => built.editsOnly) ?? withoutOriginal[0]!;
 }
