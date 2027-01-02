@@ -22,6 +22,16 @@ const newestFirst = (contexts: EditContext[], storageKey: string) =>
   contexts.filter(({ options }) => options.storageKey === storageKey).reverse();
 
 /**
+ * Whether the app has created `newer` in place of `older`, e.g. after a hot reload or when a
+ * page navigates by swapping its body: both then have the same default namespace.
+ */
+export function replaces(newer: EditContext, older: EditContext): boolean {
+  const identity = ({ i18n, options }: EditContext) =>
+    JSON.stringify([options.storageKey, i18n.options.defaultNS]);
+  return identity(newer) === identity(older);
+}
+
+/**
  * The pending edits of every instance, each listed once. Instances usually share a storage key,
  * so each of their stores has all the edits: an edit counts for the newest instance that uses
  * its namespace.

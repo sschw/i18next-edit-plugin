@@ -1,6 +1,6 @@
 import type { i18n } from 'i18next';
 import { attempt, getStorage } from '../../core/storage';
-import { buildContextFile, pendingEdits, type EditContext } from '../context';
+import { buildContextFile, pendingEdits, replaces, type EditContext } from '../context';
 import { downloadText, downloadZip } from '../download';
 import { compareFiles, listChangedFiles, type BuiltFile, type ChangedFile } from '../exporter';
 import { bundleId, storeData } from '../i18n-utils';
@@ -89,7 +89,7 @@ export function createToolbar(
   const { root, options: mainOptions } = ctx;
   const contexts: EditContext[] = [];
   /** The instance whose language the language switch shows. */
-  let shownInstance = ctx.i18n;
+  let shownContext: EditContext = ctx;
   const session = ctx.session ?? getStorage('session');
 
   let editMode = attempt(() => session?.getItem(MODE_KEY)) === 'edit';
@@ -234,12 +234,13 @@ export function createToolbar(
       select.append(option);
     }
     // `resolvedLanguage` is a fallback while the chosen language has no translations yet.
-    const { language, resolvedLanguage } = shownInstance;
+    const { language, resolvedLanguage } = shownContext.i18n;
     select.value = languages.includes(language) ? language : (resolvedLanguage ?? language);
     select.addEventListener('change', () => {
       const offering = contexts.filter((context) => languagesOf(context).includes(select.value));
       // The main instance may not have this language: show one that changes to it.
-      shownInstance = offering[0]?.i18n ?? shownInstance;
+      shownContext =
+        offering.filter((context) => replaces(context, offering[0]!)).at(-1) ?? shownContext;
       for (const { i18n } of offering) void i18n.changeLanguage(select.value);
     });
     return select;
@@ -306,6 +307,7 @@ export function createToolbar(
   const unsubscribers: (() => void)[] = [];
   const addContext = (context: EditContext) => {
     contexts.push(context);
+    if (replaces(context, shownContext)) shownContext = context;
     context.i18n.on('languageChanged', onLanguageChanged);
     unsubscribers.push(context.store.subscribe(render), () =>
       context.i18n.off('languageChanged', onLanguageChanged),

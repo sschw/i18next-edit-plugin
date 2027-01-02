@@ -489,6 +489,34 @@ describe('two i18next instances', () => {
     ]);
   });
 
+  test('the language switch follows an instance that replaces the shown one', async () => {
+    shared = fakeStorage();
+    setup({ storage: shared });
+    await i.changeLanguage('de');
+    const replacement = await inst({ lng: 'en' });
+    const add = (instance: i18n) =>
+      tb.addContext({
+        i18n: instance,
+        store: createEditStore(instance, 'k', shared),
+        options: opts(),
+        showEdits: vi.fn(),
+      });
+    add(replacement);
+    click('toggle');
+    const select = () => part('lang') as HTMLSelectElement;
+    expect(select().value).toBe('en');
+
+    select().value = 'de';
+    select().dispatchEvent(new Event('change'));
+    await vi.waitFor(() => expect(replacement.language).toBe('de'));
+    // Still the replacement: the app no longer changes the language of the old instance.
+    await replacement.changeLanguage('en');
+    expect(select().value).toBe('en');
+
+    add(await inst({ lng: 'de', ns: ['widget'], defaultNS: 'widget' }));
+    expect(select().value).toBe('en');
+  });
+
   describe('that load the same namespace', () => {
     const exportFile = async (loadSource?: Partial<Record<'first' | 'second', string>>) => {
       shared = fakeStorage();
