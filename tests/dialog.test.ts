@@ -1,4 +1,5 @@
 import i18next, { type i18n } from 'i18next';
+import { wrap } from '../src/core/markers';
 import { createRegistry } from '../src/core/registry';
 import { createEditStore, type AppliedEdit, type EditStore } from '../src/editor/edits';
 import type { Binding } from '../src/editor/scanner';
@@ -339,6 +340,14 @@ test('a missing key starts with its default text', () => {
   expect(q('original')!.previousElementSibling!.textContent).toBe('Original (default text)');
   type('Hallo');
   expect(q('warning')!.textContent).toContain('{{name}}');
+});
+
+test('a default text from another t() is shown and saved without its markers', () => {
+  const defaultValue = `${wrap(7, 'Senden')}!`;
+  open([text(entry('nope', { usedLng: 'en', missing: true, defaultValue }))]);
+  expect(q('original')!.textContent).toBe('Senden!');
+  q('save')!.click();
+  expect(store.get('de', 'cart', 'nope')!.value).toBe('Senden!');
 });
 
 test('reverting a new key reports that it has no value any more', () => {

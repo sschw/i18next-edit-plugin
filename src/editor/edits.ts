@@ -59,7 +59,7 @@ export const createLocalChanges = (): LocalChanges => ({ unsaved: new Map(), wri
 /**
  * The edit last written into i18next per key, for the whole page: i18next can hold on to the
  * app's own resource objects, so a second instance or a reload may read our edit back as if
- * it came from the source.
+ * it came from the source. By storage key as well, as each has its own edits.
  */
 const writtenValues = new Map<string, string>();
 
@@ -154,6 +154,8 @@ export function createEditStore(
   /** Bundles that exist in i18next only because an edit was written into them. */
   const editsOnlyBundles = new Set<string>();
 
+  const writtenId = (id: string) => `${storageKey}\u0000${id}`;
+
   const notify = () => listeners.forEach((listener) => listener());
 
   const writeToI18next = (action: () => void) => {
@@ -167,7 +169,7 @@ export function createEditStore(
 
   const applyEdit = ({ lng, ns, key, value }: EditRecord) => {
     if (!instance.hasResourceBundle(lng, ns)) editsOnlyBundles.add(bundleId(lng, ns));
-    writtenValues.set(recordId(lng, ns, key), value);
+    writtenValues.set(writtenId(recordId(lng, ns, key)), value);
     writeToI18next(() => instance.addResource(lng, ns, key, value));
   };
 
@@ -219,7 +221,7 @@ export function createEditStore(
     // An edit for a bundle this tab never loaded was never applied here; writing the
     // original would create a partial bundle and stop i18next from loading the real one.
     if (!instance.hasResourceBundle(record.lng, record.ns)) return restored;
-    writtenValues.delete(id);
+    writtenValues.delete(writtenId(id));
     writeToI18next(() => {
       if (original === undefined) {
         deleteResource(instance, record.lng, record.ns, record.key);
@@ -246,7 +248,7 @@ export function createEditStore(
       if (!current && isSourceLoaded(lng, ns)) {
         const loaded = stringResource(instance, lng, ns, incoming.key);
         // Instances can share resource objects: reading back an edit says nothing about the source.
-        if (loaded === undefined || writtenValues.get(key) !== loaded) {
+        if (loaded === undefined || writtenValues.get(writtenId(key)) !== loaded) {
           sourceValues.set(key, loaded);
         }
       }
@@ -307,7 +309,7 @@ export function createEditStore(
       const loaded = stringResource(instance, lng, ns, record.key);
       if (loaded === record.value) {
         // Reading back our own edit says nothing about the source.
-        if (!sourceLoaded || writtenValues.get(id) === loaded) continue;
+        if (!sourceLoaded || writtenValues.get(writtenId(id)) === loaded) continue;
         records.delete(id);
         sourceValues.delete(id);
         unsaved.set(id, undefined);

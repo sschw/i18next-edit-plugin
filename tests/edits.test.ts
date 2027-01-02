@@ -538,3 +538,18 @@ describe('stores of one page that share their local changes', () => {
     b.dispose();
   });
 });
+
+test('instances with separate storage keys keep their own edits of the same key', async () => {
+  const other = i18next.createInstance();
+  await other.init({ lng: 'de', resources: { de: { common: { a: 'B' } } } });
+  const s = createEditStore(i, 'k', mem);
+  const otherStore = createEditStore(other, 'k2', mem);
+  s.save({ lng: 'de', ns: 'common', key: 'a', value: 'A2' });
+  otherStore.save({ lng: 'de', ns: 'common', key: 'a', value: 'B2' });
+  // i18next reports a namespace again when the slower ones of the same load arrive.
+  i.emit('loaded', { de: { common: true } });
+  expect(stored()).toHaveLength(1);
+  expect(i.t('a')).toBe('A2');
+  s.dispose();
+  otherStore.dispose();
+});

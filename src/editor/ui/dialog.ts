@@ -5,6 +5,7 @@ import type { AppliedEdit, EditRecord, EditStore } from '../edits';
 import { stringResource } from '../i18n-utils';
 import type { Binding } from '../scanner';
 import { diffTemplateTokens } from '../template';
+import { strip } from '../tokens';
 import { button, el } from './dom';
 
 /** Everything the dialog shows about one translation. */
@@ -45,7 +46,8 @@ function entryTexts(instance: i18n, store: EditStore, entry: RegistryEntry): Ent
     isFallback: !entry.missing && usedLng !== undefined && usedLng !== lng,
     record,
     current,
-    fallbackText: fallbackResource ?? entry.defaultValue,
+    // The default text can come from another `t()` call and carry its markers.
+    fallbackText: fallbackResource ?? (entry.defaultValue && strip(entry.defaultValue)),
     fallbackName: fallbackResource === undefined ? 'default text' : usedLng,
     original: record ? sourceText(record) : current,
   };

@@ -177,7 +177,14 @@ dialog .buttons, dialog .question { display: flex; gap: 8px; justify-content: fl
 dialog .spacer { flex: 1; }
 `;
 
-export function createShadowRoot(doc: Document): { host: HTMLElement; root: ShadowRoot } {
+export interface EditorRoot {
+  host: HTMLElement;
+  root: ShadowRoot;
+  /** Puts the editor back into the page if the page has removed it. */
+  attach(): void;
+}
+
+export function createShadowRoot(doc: Document): EditorRoot {
   const host = doc.createElement('div');
   host.setAttribute('data-i18next-edit-root', '');
   const root = host.attachShadow({ mode: 'open' });
@@ -188,6 +195,21 @@ export function createShadowRoot(doc: Document): { host: HTMLElement; root: Shad
   for (const type of ['keydown', 'keyup', 'keypress']) {
     root.addEventListener(type, (e) => e.stopPropagation());
   }
-  doc.body.append(host);
-  return { host, root };
+
+  const attach = () => {
+    if (!host.isConnected) doc.body?.append(host);
+  };
+  attach();
+  // Libraries like Turbo navigate by replacing the body, and the editor with it.
+  const observer = new MutationObserver(() => {
+    attach();
+    watchBody();
+  });
+  const watchBody = () => {
+    for (const parent of [doc, doc.documentElement]) {
+      if (parent) observer.observe(parent, { childList: true });
+    }
+  };
+  watchBody();
+  return { host, root, attach };
 }

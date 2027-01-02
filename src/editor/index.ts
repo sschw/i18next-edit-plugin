@@ -24,7 +24,7 @@ export const startEditor: StartEditor = (instance, registry, pluginOptions) => {
   if (registry.addInstance) return registry.addInstance(instance, pluginOptions);
   const options = resolveOptions(pluginOptions);
 
-  const { root } = createShadowRoot(document);
+  const { root, attach } = createShadowRoot(document);
   const scanner = createScanner(document, options.attributes, insideEditor);
   const contexts: EditContext[] = [];
   /** By storage key. */
@@ -72,6 +72,7 @@ export const startEditor: StartEditor = (instance, registry, pluginOptions) => {
   });
   registry.addInstance = (i18n, pluginOptions) => {
     if (contexts.some((context) => context.i18n === i18n)) return;
+    attach();
     const options = resolveOptions(pluginOptions);
     scanner.addAttributes(options.attributes);
     const context = createContext(i18n, options);

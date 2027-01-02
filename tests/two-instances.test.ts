@@ -49,6 +49,16 @@ describe('two i18next instances on one page', () => {
     expect(one.hasResourceBundle('de', 'two')).toBe(false);
   });
 
+  test('an instance that starts after the page cleared its body brings the toolbar back', async () => {
+    await app('one', 'Eins');
+    await vi.waitFor(() => expect(registry.addInstance).toBeDefined());
+    document.body.innerHTML = '';
+    await app('three', 'Drei');
+    await vi.waitFor(() =>
+      expect(document.querySelectorAll('[data-i18next-edit-root]')).toHaveLength(1),
+    );
+  });
+
   test.each([
     ['own', () => ({ de: { own: { a: { b: 'B' }, c: 'C' } } })],
     // Both instances then work on the same objects.
