@@ -13,29 +13,35 @@ export interface EditContext {
   showEdits(edits: AppliedEdit[]): void;
 }
 
+/** Whether the instance has loaded the namespace, and not just been given edits for it. */
+const hasSource = ({ i18n, store }: EditContext, lng: string, ns: string) =>
+  i18n.hasResourceBundle(lng, ns) && !store.hasOnlyEdits(lng, ns);
+
+/** The instances that share their edits, newest first: it may have replaced the ones before. */
+const newestFirst = (contexts: EditContext[], storageKey: string) =>
+  contexts.filter(({ options }) => options.storageKey === storageKey).reverse();
+
 /**
  * The pending edits of every instance, each listed once. Instances usually share a storage key,
- * so each of their stores has all the edits: an edit counts for the instance that uses its
- * namespace.
+ * so each of their stores has all the edits: an edit counts for the newest instance that uses
+ * its namespace.
  */
 export function pendingEdits(
   contexts: EditContext[],
 ): { context: EditContext; records: EditRecord[] }[] {
-  const seen = new Set<string>();
-  const hasSource = ({ i18n, store }: EditContext, { lng, ns }: EditRecord) =>
-    i18n.hasResourceBundle(lng, ns) && !store.hasOnlyEdits(lng, ns);
+  const unowned = new Set<string>();
 
   return contexts.map((context) => {
     const { storageKey } = context.options;
-    const siblings = contexts.filter((other) => other.options.storageKey === storageKey);
-    const records = context.store.list().filter((record) => {
+    const sharing = newestFirst(contexts, storageKey);
+    const records = context.store.list().filter(({ lng, ns, key }) => {
       const owner =
-        siblings.find((other) => hasSource(other, record)) ??
-        siblings.find((other) => other.i18n.hasResourceBundle(record.lng, record.ns));
-      if (owner && owner !== context && !hasSource(context, record)) return false;
-      const id = JSON.stringify([storageKey, bundleId(record.lng, record.ns), record.key]);
-      if (seen.has(id)) return false;
-      seen.add(id);
+        sharing.find((other) => hasSource(other, lng, ns)) ??
+        sharing.find((other) => other.i18n.hasResourceBundle(lng, ns));
+      if (owner) return owner === context;
+      const id = JSON.stringify([storageKey, bundleId(lng, ns), key]);
+      if (unowned.has(id)) return false;
+      unowned.add(id);
       return true;
     });
     return { context, records };
@@ -43,39 +49,32 @@ export function pendingEdits(
 }
 
 /**
- * Builds the file for `(lng, ns)`. When its instance has no source for it (at most the edits
- * themselves), it may belong to any instance with the same storage key: the one that finds the
- * original is used.
+ * Builds the file for `(lng, ns)` with the newest instance that uses the namespace; if none has
+ * it on this page, with any that finds the original. An original file is preferred to one rebuilt
+ * from memory.
  */
 export async function buildContextFile(
   contexts: EditContext[],
   file: { context: EditContext; lng: string; ns: string },
 ): Promise<BuiltFile> {
-  const { context, lng, ns } = file;
-  const hasEdits = ({ store }: EditContext) =>
-    store.list().some((record) => record.lng === lng && record.ns === ns);
-  const hasSource = context.i18n.hasResourceBundle(lng, ns) && !context.store.hasOnlyEdits(lng, ns);
-  const siblings = hasSource
-    ? []
-    : contexts.filter(
-        (other) =>
-          other !== context &&
-          other.options.storageKey === context.options.storageKey &&
-          hasEdits(other),
-      );
+  const { lng, ns } = file;
+  const sharing = newestFirst(contexts, file.context.options.storageKey);
+  const users = sharing.filter((context) => hasSource(context, lng, ns));
 
-  const withoutOriginal: BuiltFile[] = [];
+  const built: BuiltFile[] = [];
   const errors: unknown[] = [];
-  for (const { i18n, store, options } of [context, ...siblings]) {
+  for (const { i18n, store, options } of users.length > 0 ? users : sharing) {
     try {
-      const built = await buildFile(i18n, store, lng, ns, options);
-      if (built.hasOriginal) return built;
-      withoutOriginal.push(built);
+      const result = await buildFile(i18n, store, lng, ns, options);
+      if (result.hasOriginal && !result.approximate) return result;
+      built.push(result);
     } catch (error) {
       errors.push(error);
     }
   }
+  const rebuilt = built.find(({ hasOriginal }) => hasOriginal);
+  if (rebuilt) return rebuilt;
   if (errors.length > 0) throw errors[0];
   // Prefer the file with the note that an original may exist.
-  return withoutOriginal.find((built) => built.editsOnly) ?? withoutOriginal[0]!;
+  return built.find(({ editsOnly }) => editsOnly) ?? built[0]!;
 }

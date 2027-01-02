@@ -69,3 +69,20 @@ test('a key without an edit shows its default text again', async () => {
   expect(await show(undefined)).toBe('Zur Kasse');
   scanner.disconnect();
 });
+
+test('errors in the code of the app are logged and do not stop the update', async () => {
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const scanner = createScanner(document, [], () => false);
+  const onEdit = vi.fn(() => {
+    throw new Error('onEdit');
+  });
+  i.on('languageChanged', () => {
+    throw new Error('listener');
+  });
+  const edit = (key: string) => ({ lng: 'de', ns: 'translation', key, value: 'x' });
+  rerender({ i18n: i, scanner, registry, onEdit }, [edit('hi'), edit('other')]);
+  expect(onEdit).toHaveBeenCalledTimes(2);
+  expect(error).toHaveBeenCalledTimes(3);
+  error.mockRestore();
+  scanner.disconnect();
+});

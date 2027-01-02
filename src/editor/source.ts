@@ -69,10 +69,40 @@ async function fromLoadSource(
   return undefined;
 }
 
-function backendOf(instance: i18n): { options?: { loadPath?: LoadPath } } | undefined {
-  const connector = instance.services?.backendConnector as unknown as
-    { backend?: { options?: { loadPath?: LoadPath } } } | undefined;
-  return connector?.backend;
+interface BackendConnector {
+  backend?: { options?: { loadPath?: LoadPath } };
+  read(
+    lng: string,
+    ns: string,
+    method: 'read',
+    tried: number,
+    wait: number,
+    callback: (error: unknown, data: unknown) => void,
+  ): void;
+}
+
+/** i18next's connector to the app's backend, if the app has one. */
+function connectorOf(instance: i18n): BackendConnector | undefined {
+  const connector = instance.services?.backendConnector as unknown as BackendConnector | undefined;
+  return connector?.backend ? connector : undefined;
+}
+
+/**
+ * Reads a namespace that this page doesn't use through the app's backend. Not with
+ * `reloadResources`: after a failure, i18next would never load the namespace for the app.
+ */
+async function readThroughBackend(
+  connector: BackendConnector,
+  lng: string,
+  ns: string,
+): Promise<object | undefined> {
+  const data = await new Promise<unknown>((resolve, reject) => {
+    // All tries used up: report a failure now instead of retrying for several seconds.
+    connector.read(lng, ns, 'read', Infinity, 0, (error, data) =>
+      error ? reject(error as Error) : resolve(data),
+    );
+  }).catch(() => undefined);
+  return data && typeof data === 'object' ? data : undefined;
 }
 
 async function fromBackend(
@@ -82,7 +112,7 @@ async function fromBackend(
   options: ResolvedOptions,
   fetchImpl: typeof fetch,
 ): Promise<SourceFile | undefined> {
-  const loadPath = backendOf(instance)?.options?.loadPath;
+  const loadPath = connectorOf(instance)?.backend?.options?.loadPath;
   if (!loadPath) return undefined;
   try {
     const template = typeof loadPath === 'function' ? await loadPath([lng], [ns]) : loadPath;
@@ -114,11 +144,9 @@ export async function resolveSource(
   const fromHttp = await fromBackend(instance, lng, ns, options, fetchImpl);
   if (fromHttp) return fromHttp;
 
-  const loadedBundle = () =>
-    hasOnlyEdits(lng, ns) ? undefined : (instance.getResourceBundle(lng, ns) as object | undefined);
-  // This page may not use the namespace: let the app's backend load it now.
-  if (!loadedBundle() && backendOf(instance)) await instance.reloadResources([lng], [ns]);
-  const bundle = loadedBundle();
+  const bundle = hasOnlyEdits(lng, ns)
+    ? undefined
+    : (instance.getResourceBundle(lng, ns) as object | undefined);
   if (bundle && typeof bundle === 'object') {
     return {
       text: fromObject(structuredClone(bundle), generatedFormat(options)),
@@ -126,7 +154,16 @@ export async function resolveSource(
       approximate: true,
     };
   }
+  const connector = connectorOf(instance);
+  const unloaded = connector && (await readThroughBackend(connector, lng, ns));
+  if (unloaded) {
+    return {
+      text: fromObject(unloaded, generatedFormat(options)),
+      origin: 'backend',
+      approximate: true,
+    };
+  }
   const file = emptyFile(options);
   // Without a loader the app has everything in memory, so the file really doesn't exist.
-  return options.loadSource || backendOf(instance) ? { ...file, origin: 'unavailable' } : file;
+  return options.loadSource || connector ? { ...file, origin: 'unavailable' } : file;
 }

@@ -277,6 +277,18 @@ describe('unsaved text', () => {
     expect(value().value).toBe('Finden');
   });
 
+  test('Cancel also asks when the selected translation has expired', () => {
+    open([text(entry('search')), attr(424242, 'title')]);
+    type('Finden');
+    qa('pick')[1]!.click();
+    q('cancel')!.click();
+    expect(q('discard-question')).not.toBeNull();
+    q('keep-editing')!.click();
+    expect(root.activeElement).toBe(q('cancel'));
+    qa('pick')[0]!.click();
+    expect(value().value).toBe('Finden');
+  });
+
   test('Escape that cancels an IME composition is ignored', () => {
     open([text(entry('search'))]);
     type('Finden');

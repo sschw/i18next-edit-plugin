@@ -99,7 +99,7 @@ With a backend that has a `loadPath` (for example `i18next-http-backend`), the p
 the original file from that path itself. Nothing to configure.
 
 If neither source is available, the export is rebuilt from the translations loaded in memory
-(loading the namespace through your backend first if the current page doesn't use it). The Export
+(or read through your backend if the current page doesn't use the namespace). The Export
 menu then notes that the order of number-like keys may differ.
 
 If the original can't be found at all, the plugin never pretends to have a complete file:

@@ -2,6 +2,7 @@ import i18next, { type i18n, type InitOptions } from 'i18next';
 import { createEditStore, type AppliedEdit, type EditStore } from '../src/editor/edits';
 import { createShadowRoot } from '../src/editor/ui/root';
 import { createToolbar, languageList, type EditorToolbar } from '../src/editor/ui/toolbar';
+import type { ResolvedOptions } from '../src/types';
 import { opts } from './helpers/options';
 import { fakeStorage, throwingStorage } from './helpers/storage';
 
@@ -40,7 +41,7 @@ async function inst(init: InitOptions = {}) {
   return x;
 }
 
-function setup(o: { session?: Storage; storage?: Storage } = {}) {
+function setup(o: { session?: Storage; storage?: Storage; options?: ResolvedOptions } = {}) {
   session = o.session ?? fakeStorage();
   store = createEditStore(i, 'k', o.storage ?? fakeStorage());
   ({ root, host } = createShadowRoot(document));
@@ -50,7 +51,7 @@ function setup(o: { session?: Storage; storage?: Storage } = {}) {
     root,
     i18n: i,
     store,
-    options: opts({ loadSource }),
+    options: o.options ?? opts({ loadSource }),
     showEdits,
     session,
     storage: positionStorage,
@@ -486,6 +487,42 @@ describe('two i18next instances', () => {
       'de-other.json',
       otherFiles.replace('"O"', '"Oh"'),
     ]);
+  });
+
+  describe('that load the same namespace', () => {
+    const exportFile = async (loadSource?: Partial<Record<'first' | 'second', string>>) => {
+      shared = fakeStorage();
+      const source = (text?: string) => (text ? { loadSource: async () => text } : {});
+      setup({ storage: shared, options: opts(source(loadSource?.first)) });
+      other = await inst({ resources: { de: { common: { a: 'A', added: 'Neu' } } } });
+      otherStore = createEditStore(other, 'k', shared);
+      tb.addContext({
+        i18n: other,
+        store: otherStore,
+        options: opts(source(loadSource?.second)),
+        showEdits: vi.fn(),
+      });
+      otherStore.save({ lng: 'de', ns: 'common', key: 'a', value: 'eins' });
+      store.sync();
+      click('toggle');
+      click('export');
+      expect(parts('file-row')).toHaveLength(1);
+      click('download');
+      await vi.waitFor(() => expect(downloadText).toHaveBeenCalled());
+      return vi.mocked(downloadText).mock.calls[0]![1];
+    };
+
+    test('the file comes from the newest one, as it may have replaced the other', async () => {
+      expect(JSON.parse(await exportFile())).toEqual({ a: 'eins', added: 'Neu' });
+    });
+    test('an original file is preferred to rebuilding it from memory', async () => {
+      const first = '{\n    "a": "A",\n    "z": "Z"\n}\n';
+      expect(await exportFile({ first })).toBe(first.replace('"A"', '"eins"'));
+    });
+    test('the original file of the newest one is used first', async () => {
+      const file = await exportFile({ first: '{"a":"A"}', second: '{"a":"A","new":"1"}' });
+      expect(file).toBe('{"a":"eins","new":"1"}');
+    });
   });
 
   test('files with the same path both end up in the zip', async () => {

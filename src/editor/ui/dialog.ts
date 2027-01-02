@@ -128,7 +128,7 @@ export function openEditDialog(ctx: {
   const keepEditing = () => {
     dialog.querySelector('[data-part="discard-question"]')?.remove();
     buttonRow().hidden = false;
-    dialog.querySelector('textarea')?.focus();
+    (dialog.querySelector('textarea') ?? buttonRow().querySelector('button'))?.focus();
   };
   /** Asks in place of the dialog's buttons: frames can block `confirm()`, which then says no. */
   const askToDiscard = () => {
@@ -289,7 +289,7 @@ export function openEditDialog(ctx: {
       className: 'notice',
       text: "This string's details are no longer available. Reload the page to edit it.",
     }),
-    el('div', { className: 'buttons' }, button('Cancel', 'cancel', { onClick: close })),
+    el('div', { className: 'buttons' }, button('Cancel', 'cancel', { onClick: cancel })),
   ];
 
   const render = () => {

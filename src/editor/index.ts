@@ -4,7 +4,7 @@ import type { ResolvedOptions, StartEditor } from '../types';
 import type { EditContext } from './context';
 import { createEditStore, createLocalChanges, type AppliedEdit, type LocalChanges } from './edits';
 import { resolveOptions } from './options';
-import { rerender } from './rerender';
+import { rerender, runAppCode } from './rerender';
 import { createScanner } from './scanner';
 import { openEditDialog } from './ui/dialog';
 import { createInteraction } from './ui/interaction';
@@ -51,7 +51,7 @@ export const startEditor: StartEditor = (instance, registry, pluginOptions) => {
   };
   /** Persisted edits were applied by the store; let the app re-render with them. */
   const showPersistedEdits = ({ i18n, store }: EditContext) => {
-    if (store.list().length > 0) i18n.emit('languageChanged', i18n.language);
+    if (store.list().length > 0) runAppCode(() => i18n.emit('languageChanged', i18n.language));
   };
 
   const mainContext = createContext(instance, options);

@@ -1,7 +1,9 @@
 import i18next, { type i18n } from 'i18next';
+import { createEditStore } from '../src/editor/edits';
 import { resolveSource } from '../src/editor/source';
 import { fromObject } from '../src/editor/json/document';
 import { opts } from './helpers/options';
+import { fakeStorage } from './helpers/storage';
 
 const DEFAULT = { indent: '  ', eol: '\n' as const, finalNewline: true };
 
@@ -210,4 +212,56 @@ test('sources with a byte-order mark, comments or trailing commas are accepted',
     );
     expect(r.origin).toBe('loadSource');
   }
+});
+
+describe('a namespace this page has not loaded', () => {
+  const withReader = async (read: unknown) => {
+    const i = i18next.createInstance();
+    await i
+      .use({ type: 'backend', read: read as never })
+      .init({ lng: 'de', fallbackLng: false, ns: ['common'], defaultNS: 'common' });
+    return i;
+  };
+  const cart = { b: 'B', a: 'A' };
+  type Callback = (error: unknown, data: unknown) => void;
+
+  test.each([
+    ['callback', (_l: string, _n: string, done: Callback) => done(null, cart)],
+    ['promise', async (_l: string, _n: string) => cart],
+  ])('is read through the %s backend without loading it into the app', async (_api, read) => {
+    const i = await withReader(read);
+    const loaded = vi.fn();
+    i.on('loaded', loaded);
+    expect(await resolveSource(i, 'de', 'cart', opts(), noFetch)).toEqual({
+      text: '{\n  "b": "B",\n  "a": "A"\n}\n',
+      origin: 'backend',
+      approximate: true,
+    });
+    expect(loaded).not.toHaveBeenCalled();
+    expect(i.hasResourceBundle('de', 'cart')).toBe(false);
+  });
+
+  test.each([
+    ['an error', false],
+    ['an error that asks for a retry', true],
+  ])('is unavailable after %s, and the app can still load it later', async (_kind, retry) => {
+    let online = false;
+    const i = await withReader((_l: string, ns: string, done: Callback) =>
+      ns === 'cart' && !online ? done(new Error('503'), retry) : done(null, cart),
+    );
+    const store = createEditStore(
+      i,
+      'k',
+      fakeStorage({
+        'k:edits': JSON.stringify([
+          { lng: 'de', ns: 'cart', key: 'a', value: 'Neu', original: 'A', updatedAt: 1 },
+        ]),
+      }),
+    );
+    expect((await resolveSource(i, 'de', 'cart', opts(), noFetch)).origin).toBe('unavailable');
+    online = true;
+    await i.loadNamespaces('cart');
+    expect(i.t('cart:b')).toBe('B');
+    store.dispose();
+  });
 });
