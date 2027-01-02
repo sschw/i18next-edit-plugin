@@ -124,7 +124,8 @@ export function EditPlugin(
       );
 
       whenDomReady(() => {
-        Promise.all([loadEditor(), options.startWhen?.()])
+        // `startWhen` is the app's code: if it throws, only the editor may fail, not `init()`.
+        Promise.all([loadEditor(), (async () => options.startWhen?.())()])
           .then(([editor]) => {
             editor.startEditor(instance, registry, options);
             if (marking) return;

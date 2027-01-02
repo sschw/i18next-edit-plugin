@@ -36,12 +36,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** Answers the "discard unsaved changes?" question. */
-function answerConfirm(answer: boolean) {
-  const confirm = vi.fn(() => answer);
-  vi.stubGlobal('confirm', confirm);
-  return confirm;
-}
 const press = (key: string, init: KeyboardEventInit = {}) =>
   value().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...init }));
 
@@ -160,13 +154,7 @@ test('Save passes fallbackLng when shown from fallback', () => {
   });
 });
 
-test('Ctrl/Cmd+Enter saves; Esc cancels without saving', () => {
-  answerConfirm(true);
-  open([text(entry('search'))]);
-  type('Finden');
-  value().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  expect(q('dialog')).toBeNull();
-  expect(store.list()).toEqual([]);
+test('Ctrl/Cmd+Enter saves', () => {
   open([text(entry('search'))]);
   type('Finden');
   value().dispatchEvent(
@@ -179,15 +167,6 @@ test('Ctrl/Cmd+Enter saves; Esc cancels without saving', () => {
     new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }),
   );
   expect(store.get('de', 'cart', 'search')?.value).toBe('Finden2');
-});
-
-test('Cancel closes without saving', () => {
-  answerConfirm(true);
-  open([text(entry('search'))]);
-  type('x');
-  q('cancel')!.click();
-  expect(q('dialog')).toBeNull();
-  expect(store.list()).toEqual([]);
 });
 
 test('Revert calls store.revert and reports the restored value', () => {
@@ -255,30 +234,54 @@ describe('unsaved text', () => {
     expect(store.list().map((r) => r.key)).toEqual(['search']);
   });
 
-  test.each(['Escape', 'Cancel'])('%s asks first and keeps the dialog when declined', (how) => {
-    const confirm = answerConfirm(false);
+  describe.each(['Escape', 'Cancel'])('%s', (how) => {
+    const cancel = () => (how === 'Escape' ? press('Escape') : q('cancel')!.click());
+    const openAndCancel = () => {
+      // Frames can block `confirm()`, which then answers "no" without asking.
+      vi.stubGlobal('confirm', () => false);
+      open([text(entry('search'))]);
+      type('Finden');
+      cancel();
+    };
+
+    test('asks first, and can go back to editing', () => {
+      openAndCancel();
+      expect(q('discard-question')!.textContent).toContain('Discard your unsaved changes?');
+      expect(q('save')!.closest<HTMLElement>('.buttons')!.hidden).toBe(true);
+      q('keep-editing')!.click();
+      expect(q('discard-question')).toBeNull();
+      expect(q('save')!.closest<HTMLElement>('.buttons')!.hidden).toBe(false);
+      expect(value().value).toBe('Finden');
+    });
+
+    test('closes the dialog without saving once confirmed', () => {
+      openAndCancel();
+      q('discard-changes')!.click();
+      expect(q('dialog')).toBeNull();
+      expect(store.list()).toEqual([]);
+    });
+
+    test('does not ask without changes', () => {
+      open([text(entry('search'))]);
+      cancel();
+      expect(q('dialog')).toBeNull();
+    });
+  });
+
+  test('a second Escape goes back to editing', () => {
     open([text(entry('search'))]);
     type('Finden');
-    if (how === 'Escape') press('Escape');
-    else q('cancel')!.click();
-    expect(confirm).toHaveBeenCalledWith('Discard your unsaved changes?');
+    press('Escape');
+    press('Escape');
+    expect(q('discard-question')).toBeNull();
     expect(value().value).toBe('Finden');
   });
 
-  test('closing without changes does not ask', () => {
-    const confirm = answerConfirm(false);
-    open([text(entry('search'))]);
-    press('Escape');
-    expect(confirm).not.toHaveBeenCalled();
-    expect(q('dialog')).toBeNull();
-  });
-
   test('Escape that cancels an IME composition is ignored', () => {
-    const confirm = answerConfirm(true);
     open([text(entry('search'))]);
     type('Finden');
     press('Escape', { isComposing: true });
-    expect(confirm).not.toHaveBeenCalled();
+    expect(q('discard-question')).toBeNull();
     expect(q('dialog')).not.toBeNull();
   });
 

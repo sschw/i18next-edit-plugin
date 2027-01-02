@@ -1,5 +1,5 @@
 import i18next, { type i18n } from 'i18next';
-import { createEditStore } from '../src/editor/edits';
+import { createEditStore, createLocalChanges } from '../src/editor/edits';
 import { fakeStorage, flakyStorage, throwingStorage } from './helpers/storage';
 
 let i: i18n;
@@ -474,4 +474,67 @@ test('edits and reverts from another tab are reported', () => {
     { lng: 'de', ns: 'common', key: 'a', value: 'A' },
   ]);
   s.dispose();
+});
+
+describe('stores of one page that share their local changes', () => {
+  const instance = async () => {
+    const t = i18next.createInstance();
+    await t.init({ lng: 'de', resources: { de: { common: { a: 'A', b: 'B' } } } });
+    return t;
+  };
+  const edit = (key: string, value: string) => ({ lng: 'de', ns: 'common', key, value });
+  const values = (s: ReturnType<typeof createEditStore>) =>
+    s.list().map((record) => [record.key, record.value]);
+
+  test.each([
+    ['no', () => undefined],
+    ['unreadable', throwingStorage],
+    [
+      'full',
+      () => {
+        const full = flakyStorage();
+        full.failWrites = true;
+        return full;
+      },
+    ],
+  ])('sync adopts saves and reverts with %s storage', async (_kind, makeStorage) => {
+    const [storage, changes] = [makeStorage(), createLocalChanges()];
+    const [ia, ib] = [await instance(), await instance()];
+    const a = createEditStore(ia, 'k', storage, changes);
+    const b = createEditStore(ib, 'k', storage, changes);
+    a.save(edit('a', 'A1'));
+    b.sync();
+    b.save(edit('b', 'B1'));
+    a.sync();
+    expect(values(a)).toEqual(values(b));
+    expect(values(a)).toHaveLength(2);
+    expect(ib.getResource('de', 'common', 'a')).toBe('A1');
+
+    const joining = createEditStore(await instance(), 'k', storage, changes);
+    expect(values(joining)).toHaveLength(2);
+
+    b.revert('de', 'common', 'a');
+    a.sync();
+    expect(values(a)).toEqual([['b', 'B1']]);
+    expect(ia.getResource('de', 'common', 'a')).toBe('A');
+    [a, b, joining].forEach((s) => s.dispose());
+  });
+
+  test('a later successful write stores the changes of both', async () => {
+    const [storage, changes] = [flakyStorage(), createLocalChanges()];
+    const a = createEditStore(await instance(), 'k', storage, changes);
+    const b = createEditStore(await instance(), 'k', storage, changes);
+    storage.failWrites = true;
+    a.save(edit('a', 'A1'));
+    b.sync();
+    expect([a.persistent, b.persistent]).toEqual([false, false]);
+    storage.failWrites = false;
+    b.save(edit('b', 'B1'));
+    a.sync();
+    expect([a.persistent, b.persistent]).toEqual([true, true]);
+    expect(values(a)).toHaveLength(2);
+    expect(JSON.parse(storage.getItem('k:edits')!)).toHaveLength(2);
+    a.dispose();
+    b.dispose();
+  });
 });

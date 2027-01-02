@@ -120,8 +120,31 @@ export function openEditDialog(ctx: {
     dialog.remove();
   };
   const cancel = () => {
-    if (unsavedDrafts().length > 0 && !globalThis.confirm('Discard your unsaved changes?')) return;
-    close();
+    if (unsavedDrafts().length === 0) return close();
+    if (dialog.querySelector('[data-part="discard-question"]')) return keepEditing();
+    askToDiscard();
+  };
+  const buttonRow = () => dialog.querySelector<HTMLElement>('.buttons')!;
+  const keepEditing = () => {
+    dialog.querySelector('[data-part="discard-question"]')?.remove();
+    buttonRow().hidden = false;
+    dialog.querySelector('textarea')?.focus();
+  };
+  /** Asks in place of the dialog's buttons: frames can block `confirm()`, which then says no. */
+  const askToDiscard = () => {
+    const keepButton = button('Keep editing', 'keep-editing', { onClick: keepEditing });
+    const question = el(
+      'div',
+      { part: 'discard-question', className: 'question' },
+      el('span', { className: 'spacer', text: 'Discard your unsaved changes?' }),
+      keepButton,
+      button('Discard', 'discard-changes', { className: 'danger', onClick: close }),
+    );
+    question.setAttribute('role', 'group');
+    question.setAttribute('aria-label', 'Discard your unsaved changes?');
+    buttonRow().hidden = true;
+    dialog.append(question);
+    keepButton.focus();
   };
 
   const pickerLabel = (binding: Binding) => {

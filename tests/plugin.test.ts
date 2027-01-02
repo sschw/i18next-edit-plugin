@@ -196,10 +196,17 @@ describe('startWhen', () => {
     expect(strip(i.t('only'))).toBe('EN only');
   });
 
-  test('a rejection is logged and leaves the page alone', async () => {
+  test.each([
+    ['rejection', () => Promise.reject(new Error('nope'))],
+    [
+      'thrown error',
+      () => {
+        throw new Error('nope');
+      },
+    ],
+  ])('a %s is logged and leaves the page alone', async (_how, startWhen) => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
     const startEditor = vi.fn();
-    const startWhen = () => Promise.reject(new Error('nope'));
     const i = await make({ enabled: true, startWhen }, async () => ({ startEditor }));
     await vi.waitFor(() => expect(err).toHaveBeenCalled());
     expect(startEditor).not.toHaveBeenCalled();

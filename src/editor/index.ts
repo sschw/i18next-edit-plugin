@@ -1,7 +1,8 @@
 import type { i18n } from 'i18next';
+import { getStorage } from '../core/storage';
 import type { ResolvedOptions, StartEditor } from '../types';
 import type { EditContext } from './context';
-import { createEditStore, type AppliedEdit } from './edits';
+import { createEditStore, createLocalChanges, type AppliedEdit, type LocalChanges } from './edits';
 import { resolveOptions } from './options';
 import { rerender } from './rerender';
 import { createScanner } from './scanner';
@@ -26,9 +27,13 @@ export const startEditor: StartEditor = (instance, registry, pluginOptions) => {
   const { root } = createShadowRoot(document);
   const scanner = createScanner(document, options.attributes, insideEditor);
   const contexts: EditContext[] = [];
+  /** By storage key. */
+  const localChanges = new Map<string, LocalChanges>();
 
   const createContext = (i18n: i18n, options: ResolvedOptions): EditContext => {
-    const store = createEditStore(i18n, options.storageKey);
+    const changes = localChanges.get(options.storageKey) ?? createLocalChanges();
+    localChanges.set(options.storageKey, changes);
+    const store = createEditStore(i18n, options.storageKey, getStorage('local'), changes);
     const showEdits = (edits: AppliedEdit[]) =>
       rerender({ i18n, scanner, registry, onEdit: options.onEdit }, edits);
     store.onRemoteEdits(showEdits);

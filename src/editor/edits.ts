@@ -38,7 +38,7 @@ export interface EditStore {
   hasOnlyEdits(lng: string, ns: string): boolean;
   readonly persistent: boolean;
   subscribe(fn: () => void): () => void;
-  /** Adopts what another store (of this page or another tab) wrote to the shared storage. */
+  /** Adopts what another store changed in the shared storage or the shared local changes. */
   sync(): void;
   /** Reports texts on this page that changed because of `sync` or another tab. */
   onRemoteEdits(fn: (edits: AppliedEdit[]) => void): () => void;
@@ -46,6 +46,15 @@ export interface EditStore {
 }
 
 type Records = Map<string, EditRecord>;
+
+/** Changes of this page that are not in the browser's storage (yet). */
+export interface LocalChanges {
+  /** The edit per record id, or `undefined` if it was removed. */
+  unsaved: Map<string, EditRecord | undefined>;
+  writeFailed: boolean;
+}
+
+export const createLocalChanges = (): LocalChanges => ({ unsaved: new Map(), writeFailed: false });
 
 /**
  * The edit last written into i18next per key, for the whole page: i18next can hold on to the
@@ -123,11 +132,12 @@ function deleteResource(instance: i18n, lng: string, ns: string, key: string): v
 /**
  * Keeps the translator's edits: applies them to i18next, stores them in
  * localStorage (merged with other tabs) and re-applies them when bundles load.
+ * Stores on the same page share `changes`, so that they agree even without usable storage.
  */
 export function createEditStore(
   instance: i18n,
   storageKey: string,
-  ...storageArg: [storage?: Storage | undefined]
+  ...storageArg: [storage?: Storage | undefined, changes?: LocalChanges]
 ): EditStore {
   // An explicit `undefined` means "no storage"; omitting the argument uses localStorage.
   const storage = storageArg.length > 0 ? storageArg[0] : getStorage('local');
@@ -135,10 +145,8 @@ export function createEditStore(
   let records: Records = new Map();
   const listeners = new Set<() => void>();
   const remoteListeners = new Set<(edits: AppliedEdit[]) => void>();
-  let persistent = storage !== undefined;
-  /** Local changes not yet merged into storage (other tabs may have written meanwhile). */
-  const unsavedKeys = new Set<string>();
-  const unsavedRemovals = new Set<string>();
+  const changes = storageArg[1] ?? createLocalChanges();
+  const { unsaved } = changes;
   /** True while this store writes to i18next, so its own `added` events are ignored. */
   let isWritingToI18next = false;
   /** Source text of each edited key as loaded in this tab, before the edit was applied. */
@@ -255,20 +263,16 @@ export function createEditStore(
     return { changed, edits };
   };
 
-  /** Stored state with this tab's not-yet-written changes laid over it. */
+  /** Stored state with this page's not-yet-written changes laid over it. */
   const storedWithLocalChanges = (): Records => {
-    const stored = readStored() ?? new Map<string, EditRecord>();
-    for (const key of unsavedRemovals) stored.delete(key);
-    for (const key of unsavedKeys) {
-      const record = records.get(key);
-      if (record) stored.set(key, record);
+    // Without readable storage, the edits known here are the best starting point.
+    const next = readStored() ?? new Map(records);
+    for (const [id, record] of unsaved) {
+      // A copy: every store derives its own `stale` and `source`.
+      if (record) next.set(id, withoutDerived(record));
+      else next.delete(id);
     }
-    return stored;
-  };
-
-  const clearUnsaved = () => {
-    unsavedKeys.clear();
-    unsavedRemovals.clear();
+    return next;
   };
 
   /**
@@ -276,20 +280,17 @@ export function createEditStore(
    * meanwhile), writes the result and adopts it.
    */
   const persist = () => {
-    if (!storage) {
-      clearUnsaved();
-      return;
-    }
+    if (!storage) return;
     const next = storedWithLocalChanges();
     try {
       storage.setItem(itemKey, JSON.stringify([...next.values()].map(withoutDerived)));
     } catch {
       // Keep the pending changes and retry them on the next write.
-      persistent = false;
+      changes.writeFailed = true;
       return;
     }
-    persistent = true;
-    clearUnsaved();
+    changes.writeFailed = false;
+    unsaved.clear();
     replaceRecords(next);
   };
 
@@ -309,8 +310,7 @@ export function createEditStore(
         if (!sourceLoaded || writtenValues.get(id) === loaded) continue;
         records.delete(id);
         sourceValues.delete(id);
-        unsavedKeys.delete(id);
-        unsavedRemovals.add(id);
+        unsaved.set(id, undefined);
         hasLanded = true;
         continue;
       }
@@ -368,7 +368,7 @@ export function createEditStore(
     if (event.key === null || event.key === itemKey) adoptStored();
   };
 
-  records = readStored() ?? new Map();
+  records = storedWithLocalChanges();
   applyLoadedBundles();
   instance.on('loaded', onLoaded);
   instance.on('initialized', applyLoadedBundles);
@@ -403,8 +403,7 @@ export function createEditStore(
       updateStale(record);
       records.set(key, record);
       applyEdit(record);
-      unsavedRemovals.delete(key);
-      unsavedKeys.add(key);
+      unsaved.set(key, record);
       persist();
       notify();
       return records.get(key) ?? record;
@@ -415,8 +414,7 @@ export function createEditStore(
       if (!record) return;
       records.delete(key);
       restoreOriginal(record);
-      unsavedKeys.delete(key);
-      unsavedRemovals.add(key);
+      unsaved.set(key, undefined);
       persist();
       notify();
     },
@@ -424,8 +422,7 @@ export function createEditStore(
       const restored: AppliedEdit[] = [];
       for (const [key, record] of records) {
         restored.push(restoreOriginal(record));
-        unsavedKeys.delete(key);
-        unsavedRemovals.add(key);
+        unsaved.set(key, undefined);
       }
       records.clear();
       persist();
@@ -436,16 +433,13 @@ export function createEditStore(
       [...records.values()].filter((record) => record.value !== record.original).length,
     hasOnlyEdits,
     get persistent() {
-      return persistent;
+      return storage !== undefined && !changes.writeFailed;
     },
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    sync() {
-      // Without readable storage there is nothing shared, and this store's edits must stay.
-      if (readStored()) adoptStored();
-    },
+    sync: adoptStored,
     onRemoteEdits(listener) {
       remoteListeners.add(listener);
       return () => remoteListeners.delete(listener);

@@ -566,6 +566,29 @@ describe('two i18next instances', () => {
         expect(part('file-row')!.textContent).toContain('second/de/shop.json'),
       );
     });
+    test.each(['Alt', undefined])(
+      'is still complete when the first instance failed to load it (original: %s)',
+      async (original) => {
+        shared = fakeStorage();
+        shared.setItem('k:edits', JSON.stringify([{ ...edit, original }]));
+        setup({ storage: shared });
+        other = await inst({ resources: { de: { other: { o: 'O' } } } });
+        tb.addContext({
+          i18n: other,
+          store: createEditStore(other, 'k', shared),
+          options: opts({ loadSource: async () => '{"s":"Alt","z":"Z"}' }),
+          showEdits: vi.fn(),
+        });
+        // i18next reports `loaded` for failed loads too; the store then applies its edits.
+        i.emit('loaded', { de: { shop: true } });
+        expect(store.hasOnlyEdits('de', 'shop')).toBe(true);
+        click('toggle');
+        click('export');
+        click('download');
+        await vi.waitFor(() => expect(downloadText).toHaveBeenCalled());
+        expect(vi.mocked(downloadText).mock.calls[0]![1]).toBe('{"s":"Neu","z":"Z"}');
+      },
+    );
     test('has a note when one instance could not tell whether the file exists', async () => {
       await setupUnloaded(() => Promise.reject(new Error('offline')));
       await vi.waitFor(() => expect(part('edits-only')).not.toBeNull());

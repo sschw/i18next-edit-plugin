@@ -43,8 +43,9 @@ export function pendingEdits(
 }
 
 /**
- * Builds the file for `(lng, ns)`. When its namespace isn't loaded on this page, the edits may
- * belong to any instance with the same storage key: the one that finds the original is used.
+ * Builds the file for `(lng, ns)`. When its instance has no source for it (at most the edits
+ * themselves), it may belong to any instance with the same storage key: the one that finds the
+ * original is used.
  */
 export async function buildContextFile(
   contexts: EditContext[],
@@ -53,7 +54,8 @@ export async function buildContextFile(
   const { context, lng, ns } = file;
   const hasEdits = ({ store }: EditContext) =>
     store.list().some((record) => record.lng === lng && record.ns === ns);
-  const siblings = context.i18n.hasResourceBundle(lng, ns)
+  const hasSource = context.i18n.hasResourceBundle(lng, ns) && !context.store.hasOnlyEdits(lng, ns);
+  const siblings = hasSource
     ? []
     : contexts.filter(
         (other) =>

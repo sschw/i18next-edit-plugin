@@ -3,6 +3,7 @@ import i18next, { type Resource } from 'i18next';
 import { EditPlugin } from '../src/core/plugin';
 import { createRegistry } from '../src/core/registry';
 import { startEditor } from '../src/editor/index';
+import { flakyStorage } from './helpers/storage';
 
 describe('two i18next instances on one page', () => {
   const registry = createRegistry();
@@ -97,6 +98,37 @@ describe('two i18next instances on one page', () => {
     expect(rows()).toEqual([`de/${ns}.json — 1 changeDownload`]);
     expect([one, two].map((x) => x.getResource('de', ns, 'a.b'))).toEqual(['B', 'B']);
     expect(main.querySelector('#p2')!.textContent).toBe('B');
+    main.remove();
+  });
+
+  test('share their edits when the browser cannot store them', async () => {
+    const storage = flakyStorage();
+    storage.failWrites = true;
+    vi.stubGlobal('localStorage', storage);
+    const resources = () => ({ de: { full: { a: 'A', b: 'B' } } });
+    const [one, two] = [await appWith('full', resources()), await appWith('full', resources())];
+    await new Promise((r) => setTimeout(r, 20));
+    const main = document.createElement('main');
+    main.innerHTML = `<p id="f1">${one.t('a')}</p><p id="f2">${two.t('b')}</p>`;
+    document.body.append(main);
+    await new Promise((r) => setTimeout(r, 0));
+    const shadow = document.querySelector('[data-i18next-edit-root]')!.shadowRoot!;
+    const ui = <T extends HTMLElement>(part: string) =>
+      shadow.querySelector<T>(`[data-part="${part}"]`)!;
+    ui('toggle')?.click();
+    for (const id of ['#f1', '#f2']) {
+      main
+        .querySelector(id)!
+        .dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+      ui<HTMLTextAreaElement>('value').value = 'neu';
+      ui('save').click();
+    }
+    const rows = [...shadow.querySelectorAll('[data-part="file-row"]')].map((r) => r.textContent);
+    expect(rows.filter((row) => row.includes('/full.json'))).toEqual([
+      'de/full.json — 2 changesDownload',
+    ]);
+    expect(two.getResource('de', 'full', 'a')).toBe('neu');
+    vi.unstubAllGlobals();
     main.remove();
   });
 });

@@ -173,8 +173,8 @@ dialog textarea {
 dialog .notice { margin: 8px 0; padding: 6px 8px; border-radius: 6px; background: #fff8c5; }
 dialog .picker { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
 dialog .picker button[aria-pressed='true'] { background: #ddf4ff; border-color: #54aeff; }
-dialog .buttons { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
-dialog .buttons .spacer { flex: 1; }
+dialog .buttons, dialog .question { display: flex; gap: 8px; justify-content: flex-end; align-items: center; margin-top: 14px; }
+dialog .spacer { flex: 1; }
 `;
 
 export function createShadowRoot(doc: Document): { host: HTMLElement; root: ShadowRoot } {
